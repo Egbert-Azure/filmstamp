@@ -500,7 +500,6 @@ class FrameRecord:
     inferred: bool = False
     # Place hierarchy from GPS, e.g. ["USA", "Arizona", "Sedona"]; None = no GPS or no match.
     where: list[str] | None = None
-    country_code: str | None = None
 
 
 def lookup_where(records: list["FrameRecord"], profile: dict) -> list[str]:
@@ -534,7 +533,6 @@ def lookup_where(records: list["FrameRecord"], profile: dict) -> list[str]:
             if part:
                 path.append(part)
         r.where = path
-        r.country_code = hit["cc"]
         new = [p for p in path[1:] if known and p not in known]
         for name in new:
             note = f"Place {name!r} is not in [where] known list; it will be a new keyword."
@@ -546,25 +544,6 @@ def lookup_where(records: list["FrameRecord"], profile: dict) -> list[str]:
 
 def frame_keywords(record: "FrameRecord", keywords: list[str]) -> list[str]:
     return keywords + ([record.where[-1]] if record.where else [])
-
-
-def iptc_location(record: "FrameRecord") -> dict[str, str]:
-    """City, state, country in the same names as the keywords. Empty strings clear a
-    stale value, like every other tag. XMP-photoshop is what Lightroom shows; the IPTC
-    block carries the same for older readers."""
-    w = record.where or []
-    country = w[0] if w else ""
-    state = w[1] if len(w) > 1 else ""
-    city = w[2] if len(w) > 2 else ""
-    return {
-        "XMP-photoshop:City": city,
-        "XMP-photoshop:State": state,
-        "XMP-photoshop:Country": country,
-        "XMP-iptcCore:CountryCode": record.country_code or "",
-        "IPTC:City": city,
-        "IPTC:Province-State": state,
-        "IPTC:Country-PrimaryLocationName": country,
-    }
 
 
 def where_hierarchy(record: "FrameRecord", profile_root: str) -> list[str]:
@@ -1175,7 +1154,6 @@ def build_frame_tags(
         "XMP-dc:Description": caption,
         "XMP-dc:Subject": frame_keywords(record, keywords),
         "XMP-lr:HierarchicalSubject": where_hierarchy(record, where_root),
-        **iptc_location(record),
         "EXIF:Artist": identity.get("artist") or "",
         "XMP-dc:Creator": identity.get("artist") or "",
         "EXIF:Copyright": identity.get("copyright") or "",
@@ -1261,8 +1239,6 @@ _VERIFY_READ_ARGS = [
     "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-GPSLatitudeRef", "-GPSLongitudeRef",
     "-IPTC:Caption-Abstract", "-XMP-dc:Description", "-XMP-dc:Subject",
     "-XMP-lr:HierarchicalSubject",
-    "-XMP-photoshop:City", "-XMP-photoshop:State", "-XMP-photoshop:Country",
-    "-XMP-iptcCore:CountryCode",
     "-Artist", "-XMP-dc:Creator", "-Copyright", "-XMP-dc:Rights",
     "-XMP-dc:Title",
 ]
@@ -1332,15 +1308,6 @@ def verify_frame_tags(
             mismatches.append(f"Subject: expected {expected_subject!r}, got {got_subject!r}")
     elif got_subject not in (None, []):
         mismatches.append(f"Subject: expected cleared (absent), got {got_subject!r}")
-
-    for key, expected in (("City", "XMP-photoshop:City"), ("State", "XMP-photoshop:State"),
-                          ("Country", "XMP-photoshop:Country"),
-                          ("CountryCode", "XMP-iptcCore:CountryCode")):
-        want = iptc_location(record)[expected]
-        if want:
-            check_str(key, want)
-        else:
-            check_absent(key)
 
     expected_h = where_hierarchy(record, where_root)
     got_h = actual.get("HierarchicalSubject")

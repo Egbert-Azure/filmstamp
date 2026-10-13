@@ -17,7 +17,7 @@ afilm records aperture, shutter speed, time, GPS, lens and notes for every frame
 - Reads the afilm export zip and maps frames to scan files by the `R49 001` number in the filename.
 - Writes capture time, time zone, aperture, shutter, ISO, GPS, caption, lens, camera, serials, film stock and keywords as EXIF/XMP/IPTC with ExifTool.
 - Derives the time zone per day from the GPS position.
-- Looks up country, state and place from the GPS position offline and writes them as a `~WHERE|USA|Washington|Place` hierarchical keyword and as IPTC City, State and Country. Spellings are set in the `[where]` section of `roll-profile.toml`.
+- Looks up country, state and place from the GPS position offline and writes them as a `~WHERE|USA|Washington|Place` hierarchical keyword (City, State and Country are left to Lightroom, which fills them from the GPS). Spellings are set in the `[where]` section of `roll-profile.toml`.
 - Runs a dry run first: a table plus an HTML page showing each scan next to the phone snap, so a shifted frame numbering is visible before anything is written.
 - Reads every tag back after writing and fails if anything differs.
 - Archives the afilm zip next to the scans.
