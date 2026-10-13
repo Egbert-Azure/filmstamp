@@ -498,6 +498,77 @@ class FrameRecord:
     # A scan the afilm log has no entry for: date and camera data (lens, aperture,
     # shutter, ISO) are copied from the neighbouring logged frame; no GPS, no caption.
     inferred: bool = False
+    # Place hierarchy from GPS, e.g. ["USA", "Arizona", "Sedona"]; None = no GPS or no match.
+    where: list[str] | None = None
+    country_code: str | None = None
+
+
+def lookup_where(records: list["FrameRecord"], profile: dict) -> list[str]:
+    """Fill record.where from GPS using the offline GeoNames table, translated to the
+    catalog's spelling through [where] in the profile. Returns notices for names the
+    catalog doesn't know yet. Without a [where] table in the profile nothing is done."""
+    cfg = profile.get("where")
+    if not cfg:
+        return []
+    todo = [r for r in records if r.gps is not None]
+    if not todo:
+        return []
+    import reverse_geocoder  # imported late: loads a ~30 MB table
+    hits = reverse_geocoder.search([(r.gps["lat"], r.gps["lon"]) for r in todo], mode=1)
+    countries = cfg.get("countries", {})
+    rename = cfg.get("rename", {})
+    known = set(cfg.get("known", []))
+    notices: list[str] = []
+    seen: set[str] = set()
+    for r, hit in zip(todo, hits):
+        country = countries.get(hit["cc"])
+        if country is None:
+            note = f"Country code {hit['cc']!r} is not in [where.countries]; no place keyword."
+            if note not in seen:
+                seen.add(note)
+                notices.append(note)
+            continue
+        path = [country]
+        for part in (hit["admin1"], hit["name"]):
+            part = rename.get(part, part)
+            if part:
+                path.append(part)
+        r.where = path
+        r.country_code = hit["cc"]
+        new = [p for p in path[1:] if known and p not in known]
+        for name in new:
+            note = f"Place {name!r} is not in [where] known list; it will be a new keyword."
+            if note not in seen:
+                seen.add(note)
+                notices.append(note)
+    return notices
+
+
+def frame_keywords(record: "FrameRecord", keywords: list[str]) -> list[str]:
+    return keywords + ([record.where[-1]] if record.where else [])
+
+
+def iptc_location(record: "FrameRecord") -> dict[str, str]:
+    """City, state, country in the same names as the keywords. Empty strings clear a
+    stale value, like every other tag. XMP-photoshop is what Lightroom shows; the IPTC
+    block carries the same for older readers."""
+    w = record.where or []
+    country = w[0] if w else ""
+    state = w[1] if len(w) > 1 else ""
+    city = w[2] if len(w) > 2 else ""
+    return {
+        "XMP-photoshop:City": city,
+        "XMP-photoshop:State": state,
+        "XMP-photoshop:Country": country,
+        "XMP-iptcCore:CountryCode": record.country_code or "",
+        "IPTC:City": city,
+        "IPTC:Province-State": state,
+        "IPTC:Country-PrimaryLocationName": country,
+    }
+
+
+def where_hierarchy(record: "FrameRecord", profile_root: str) -> list[str]:
+    return [f"{profile_root}|" + "|".join(record.where)] if record.where else []
 
 
 def build_frame_records(
@@ -657,6 +728,7 @@ def build_frame_records(
         )
 
     records.sort(key=lambda r: r.frame_number)
+    warnings.extend(lookup_where(records, profile))
     return records, warnings, day_zones
 
 
@@ -1064,7 +1136,8 @@ def _fmt_gps(x: float) -> str:
 
 
 def build_frame_tags(
-    record: FrameRecord, camera: dict, identity: dict, keywords: list[str]
+    record: FrameRecord, camera: dict, identity: dict, keywords: list[str],
+    where_root: str = "~WHERE",
 ) -> dict[str, object]:
     """Every tag of the tag contract is included on every run — as an empty string
     when the source field is absent — so a field cleared in a re-export clears the
@@ -1100,7 +1173,9 @@ def build_frame_tags(
         "EXIF:GPSLongitudeRef": lon_ref,
         "IPTC:Caption-Abstract": caption,
         "XMP-dc:Description": caption,
-        "XMP-dc:Subject": list(keywords),
+        "XMP-dc:Subject": frame_keywords(record, keywords),
+        "XMP-lr:HierarchicalSubject": where_hierarchy(record, where_root),
+        **iptc_location(record),
         "EXIF:Artist": identity.get("artist") or "",
         "XMP-dc:Creator": identity.get("artist") or "",
         "EXIF:Copyright": identity.get("copyright") or "",
@@ -1185,6 +1260,9 @@ _VERIFY_READ_ARGS = [
     "-FocalLength", "-FNumber", "-ExposureTime", "-ISO",
     "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-GPSLatitudeRef", "-GPSLongitudeRef",
     "-IPTC:Caption-Abstract", "-XMP-dc:Description", "-XMP-dc:Subject",
+    "-XMP-lr:HierarchicalSubject",
+    "-XMP-photoshop:City", "-XMP-photoshop:State", "-XMP-photoshop:Country",
+    "-XMP-iptcCore:CountryCode",
     "-Artist", "-XMP-dc:Creator", "-Copyright", "-XMP-dc:Rights",
     "-XMP-dc:Title",
 ]
@@ -1207,7 +1285,8 @@ def _shutter_seconds(raw: str) -> float:
 
 
 def verify_frame_tags(
-    record: FrameRecord, camera: dict, identity: dict, keywords: list[str], actual: dict
+    record: FrameRecord, camera: dict, identity: dict, keywords: list[str], actual: dict,
+    where_root: str = "~WHERE",
 ) -> list[str]:
     """Diff the file's real, re-read tags against intent. A write that isn't verified didn't happen."""
     mismatches: list[str] = []
@@ -1244,14 +1323,31 @@ def verify_frame_tags(
         check_absent("SerialNumber")
     _verify_logged_fields(record, actual, check_str, check_float, check_absent, mismatches)
 
+    expected_subject = frame_keywords(record, keywords)
     got_subject = actual.get("Subject")
     if isinstance(got_subject, str):
         got_subject = [got_subject]
-    if keywords:
-        if got_subject is None or list(got_subject) != list(keywords):
-            mismatches.append(f"Subject: expected {keywords!r}, got {got_subject!r}")
+    if expected_subject:
+        if got_subject is None or list(got_subject) != list(expected_subject):
+            mismatches.append(f"Subject: expected {expected_subject!r}, got {got_subject!r}")
     elif got_subject not in (None, []):
         mismatches.append(f"Subject: expected cleared (absent), got {got_subject!r}")
+
+    for key, expected in (("City", "XMP-photoshop:City"), ("State", "XMP-photoshop:State"),
+                          ("Country", "XMP-photoshop:Country"),
+                          ("CountryCode", "XMP-iptcCore:CountryCode")):
+        want = iptc_location(record)[expected]
+        if want:
+            check_str(key, want)
+        else:
+            check_absent(key)
+
+    expected_h = where_hierarchy(record, where_root)
+    got_h = actual.get("HierarchicalSubject")
+    if isinstance(got_h, str):
+        got_h = [got_h]
+    if list(got_h or []) != expected_h:
+        mismatches.append(f"HierarchicalSubject: expected {expected_h!r}, got {got_h!r}")
 
     if identity.get("artist"):
         check_str("Artist", identity["artist"])
@@ -1329,6 +1425,7 @@ def perform_write(
     records: list[FrameRecord], camera: dict, profile: dict, keywords: list[str], force: bool
 ) -> WriteResult:
     identity = profile.get("identity", {})
+    where_root = profile.get("where", {}).get("root", "~WHERE")
 
     # A frame's files (source scan + converted positive) all get identical metadata.
     file_frame_pairs = [(path, r) for r in records for path in r.scan_paths]
@@ -1352,7 +1449,7 @@ def perform_write(
             skipped_existing=skipped, exiftool_error=None,
         )
 
-    frame_tags = {r.frame_number: build_frame_tags(r, camera, identity, keywords) for _, r in to_write}
+    frame_tags = {r.frame_number: build_frame_tags(r, camera, identity, keywords, where_root) for _, r in to_write}
 
     with tempfile.TemporaryDirectory(prefix="filmstamp-write-") as tmp:
         tmp_path = Path(tmp)
@@ -1388,7 +1485,7 @@ def perform_write(
         if not touched:
             not_written.append(path)
             continue
-        problems = verify_frame_tags(r, camera, identity, keywords, file_actual)
+        problems = verify_frame_tags(r, camera, identity, keywords, file_actual, where_root)
         if problems:
             written_failed[path] = problems
         else:

@@ -102,3 +102,17 @@ emit_film_format = true
 emit_camera      = true
 emit_filter      = true
 extra = []
+
+# Place keywords from GPS (offline GeoNames table). Written as ~WHERE|Country|State|Place,
+# the place name as a plain keyword, and City / State / Country in the IPTC fields.
+# Names must match your Lightroom keyword tree exactly. Remove this section to switch it off.
+[where]
+root  = "~WHERE"
+known = []                   # place names you already have; others are reported as new
+
+[where.countries]            # GeoNames country code -> your top-level name
+US = "USA"
+DE = "Germany"
+
+[where.rename]               # GeoNames spelling -> your spelling
+# "West Sedona" = "Sedona"

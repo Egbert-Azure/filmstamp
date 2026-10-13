@@ -1061,7 +1061,15 @@ def test_write_force_restamp_does_not_duplicate_keywords(tmp_path):
     for name, tags in actual.items():
         subject = tags.get("Subject")
         subject = [subject] if isinstance(subject, str) else subject
-        assert subject == ["Shanghai GP3 100", "6x6", "Pentacon Six TL"], name
+        # The roll keywords once, then at most one place keyword (GPS lookup).
+        assert subject[:3] == ["Shanghai GP3 100", "6x6", "Pentacon Six TL"], name
+        assert len(subject) <= 4, name
+        hier = tags.get("HierarchicalSubject")
+        hier = [hier] if isinstance(hier, str) else hier
+        if len(subject) == 4:
+            assert hier == ["~WHERE|USA|Washington|" + subject[3]], name
+        else:  # no GPS, so no place
+            assert hier is None, name
 
 
 def test_is_cloud_placeholder_detects_sparse_file_but_not_real_ones(tmp_path):
