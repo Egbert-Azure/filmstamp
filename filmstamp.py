@@ -1476,7 +1476,8 @@ def perform_write(
 SHEET_FRAME_RE = re.compile(r"R(\d+)[\s_-]+(\d{3})(?!\d)")
 SHEET_FOLDER_RE = re.compile(r"^R(\d+)(?:-(.+))?$")
 SHEET_EXTENSIONS = (".tif", ".tiff", ".jpg", ".jpeg")
-STRIPS_PER_PAGE = 5  # a 13-frame roll cut 2,2,3,3,3 is five strips and must fit one page
+STRIPS_PER_PAGE = 8  # a 23-frame roll is eight strips and must fit one page
+NORMAL_ROWS = 5  # up to this many strips the cells keep their usual size; more shrink to fit
 
 # Frames the lab cuts per strip, by film format.
 FRAMES_PER_STRIP = {"6x4.5": 3, "6x6": 3, "6x7": 2, "6x9": 2}
@@ -1510,8 +1511,23 @@ def sheet_strips(frame_count: int, per_strip: int) -> list[int]:
 
 def sheet_pages(strips: list[int]) -> list[list[list[int | None]]]:
     """pages -> rows -> cells; a cell is a frame number or None where a strip is short.
-    A page holds up to five strips, one strip per row; a longer roll continues on the
-    next page. Cell size is the same for every roll, so sheets look alike in the binder."""
+    A page holds up to five strips, one strip per row; a roll of more strips is laid out as
+    one reading-order grid of up to eight rows, and only a huge roll continues on the next
+    page. Up to five strips the cell size is the same for every roll, so sheets look alike
+    in the binder."""
+    if len(strips) > NORMAL_ROWS:
+        # A long roll would shrink every thumbnail to fit eight narrow-strip rows on a wide
+        # page, wasting the width. Lay the frames out as one reading-order grid instead,
+        # with the column count that gives the largest square cell.
+        total = sum(strips)
+        best = max(
+            (c for c in range(3, 9) if -(-total // c) <= STRIPS_PER_PAGE),
+            key=lambda c: min(540 / c - 16, 670 / max(NORMAL_ROWS, -(-total // c)) - 28),
+            default=None,
+        )
+        if best is not None:
+            grid = [list(range(i, min(i + best, total + 1))) for i in range(1, total + 1, best)]
+            return [[r + [None] * (best - len(r)) for r in grid]]
     columns = max(strips)
     rows: list[list[int | None]] = []
     nxt = 1
@@ -1752,7 +1768,7 @@ def render_contact_sheet(
     header = 22 + (14 if subtitle else 0)
     grid_top = H - M - header - 8
     grid_bottom = 40
-    cell_h = (grid_top - grid_bottom) / STRIPS_PER_PAGE
+    cell_h = (grid_top - grid_bottom) / max(NORMAL_ROWS, max(len(rows) for rows in pages))
     size = 12.0
     while size > 7 and text_width(title, size, True) > W - 2 * M:
         size -= 0.5
@@ -1801,7 +1817,7 @@ def render_contact_sheet(
                         if notes:
                             pdf.text(x0 + cell_w / 2, y0 + 3, " · ".join(notes), 6, red=True, center=True)
                     else:
-                        pdf.text(x0 + cell_w / 2, y0 + 8, label, 10, bold=True, center=True)
+                        pdf.text(x0 + cell_w / 2, y0 + 7, label, 8, bold=True, center=True)
                         if notes:
                             pdf.text(x0 + cell_w / 2, y0 + 1, " · ".join(notes), 6.5, red=True, center=True)
     return pdf.to_bytes()

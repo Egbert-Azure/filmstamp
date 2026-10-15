@@ -1481,10 +1481,15 @@ def test_sheet_pages_6x9_eight_frames_one_page():
 
 
 def test_sheet_pages_longer_rolls_continue_on_a_second_page():
-    # 15 frames is the most a single page holds at 3 per strip; 24 frames (220 film) is 8 strips
-    assert len(fs.sheet_pages(fs.sheet_strips(15, 3))) == 1
-    pages = fs.sheet_pages(fs.sheet_strips(24, 3))
-    assert [len(p) for p in pages] == [5, 3]
+    # more than five strips become one reading-order grid: 23 frames -> 5 rows of 5
+    pages = fs.sheet_pages(fs.sheet_strips(23, 3))
+    assert [len(p) for p in pages] == [5]
+    assert pages[0][0] == [1, 2, 3, 4, 5]
+    assert pages[0][4] == [21, 22, 23, None, None]
+    assert len(fs.sheet_pages(fs.sheet_strips(24, 3))) == 1
+    # a roll too big for eight rows falls back to strips, continuing on a second page
+    pages = fs.sheet_pages(fs.sheet_strips(90, 3))
+    assert len(pages) > 1
 
 
 @pytest.mark.parametrize(
