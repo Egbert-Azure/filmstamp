@@ -2,11 +2,13 @@
 
 Writes the per-frame data from an afilm roll export into your scanned film TIFFs, and makes a contact sheet for the binder.
 
-![Check: afilm export and scan folder resolved, dry run passed](docs/screenshot-check.png)
+![Stamp: afilm export and scan folder resolved, dry run passed, keywords as full paths](docs/screenshot-check.png)
 
 ![Review: each scan next to its phone snap, with flags](docs/screenshot-review.png)
 
 ![Contact sheet](docs/screenshot-sheet.png)
+
+![Positives: converted files ready to move into the roll folder](docs/screenshot-positives.png)
 
 ## Why
 
@@ -23,6 +25,9 @@ afilm records aperture, shutter speed, time, GPS, lens and notes for every frame
 - Archives the afilm zip next to the scans.
 - Makes a contact sheet PDF per roll.
 - Reports which tags a roll already carries (`audit`), without writing.
+- Fills tags into rolls that were stamped earlier (`fill`): it only adds what is absent, never overwrites or clears.
+- Moves colour positives converted into a subfolder up into the roll folder (`positives`), named after their master scan.
+- Writes film stock, filter and camera keywords as full keyword paths, so Lightroom puts them in your existing keyword tree instead of at the top level.
 
 ## Requirements
 
@@ -35,7 +40,7 @@ afilm records aperture, shutter speed, time, GPS, lens and notes for every frame
 
 ```bash
 git clone <this repo> && cd filmstamp
-python3 -m venv .venv
+python3 -m venv .venv      # Python 3.11 or newer
 .venv/bin/pip install -r requirements.txt
 ln -s "$PWD/filmstamp" ~/bin/filmstamp
 ```
@@ -49,9 +54,43 @@ filmstamp R49                   # dry run: table + R49.html, writes nothing to t
 filmstamp R49 --write           # stamp, verify, archive the export
 filmstamp sheet R49             # contact sheet R49.pdf
 filmstamp audit R49             # what do the files already carry?
+filmstamp fill R49              # dry run: which tags would be added to an already stamped roll
+filmstamp fill R49 --write      # add the missing tags (additive only)
+filmstamp positives R56         # dry run: converted files that would move into the roll folder
+filmstamp positives R56 --write # move them as "<master name>-positive.tif"
+filmstamp R49 --filter "red filter"   # record a filter for the whole roll
 ```
 
 `R49` is looked up as the export zip in `downloads_dir` and the roll folder under `safety_root`. Full paths work too. Other options are listed by `filmstamp --help`.
+
+### Positives
+
+A colour converter such as Filmomat SmartConvert saves its results in a subfolder of the roll folder. Stamping and the contact sheet only look at the roll folder itself, so `filmstamp positives` moves each converted file up and names it after its master scan, `<master name>-positive.tif`.
+
+- Per frame the newest file wins. Older ones are reported and stay where they are.
+- A frame that already has a `-positive.tif` is skipped. `--force` replaces it and leaves the old one in the subfolder.
+- The subfolders `export` and `raw` are ignored.
+- A problem, such as a frame with two master scans, prints a warning, exits with 1 and moves nothing.
+- It is a dry run unless `--write` is given.
+
+### Keywords in your tree
+
+`[keywords]` in `roll-profile.toml` switches film stock, film format, camera and filter keywords on or off. A `[keywords.parents]` table gives each one a parent path:
+
+```toml
+[keywords]
+emit_film_format = false
+
+[keywords.parents]
+film_stock = "~FILM|~Filmstock"
+filter     = "~PHOTOGRAPHY|~Filter"
+```
+
+The keyword is then written as `~FILM|~Filmstock|Kodak Gold 200` in `XMP-lr:HierarchicalSubject`. `XMP-dc:Subject` and `IPTC:Keywords` keep the plain name. Filter names come from the `[filters]` table, spelled as in your catalog. A name that is not in the table stops the run. `filmstamp check-profile` validates all of it.
+
+### Filling older rolls
+
+`fill` adds what a finished roll's files lack. It only adds absent tags, only adds keywords, has no `--force`, and checks the evidence before it writes.
 
 Scan filenames must contain the roll and a three-digit frame, for example `R49 001` or `R49-001`.
 
@@ -66,7 +105,12 @@ Do not run `--write` on a roll that is already in the Lightroom catalog.
 
 ## Mac app
 
-A SwiftUI front end for the same tool: type a roll number or drop the zip. The check runs automatically, and Write only enables after a check passed for exactly those inputs.
+A SwiftUI front end for the same tool, with four tabs: Positives, Stamp, Contact sheet and Settings. The window opens on Stamp.
+
+- **Stamp:** type a roll number or drop the zip. The check runs automatically, and Write only enables after a check passed for exactly those inputs.
+- **Positives:** for colour rolls, shown before Stamp. Type a roll number or drop the roll folder and the dry run starts by itself. Move enables only after a dry run passed for exactly that folder and that "Replace existing -positive.tif" setting. Changing either disables it until the next check.
+- **Contact sheet:** makes the PDF for a roll.
+- **Settings:** edits and validates `roll-profile.toml`.
 
 ```bash
 ./app/build.sh    # builds and installs /Applications/Filmstamp.app
@@ -80,7 +124,7 @@ The app has no stamping logic. It runs the `filmstamp` launcher in this folder.
 .venv/bin/python -m pytest -q
 ```
 
-The fixtures in `tests/fixtures` are small synthetic afilm exports with placeholder images.
+The fixtures in `tests/fixtures` are small synthetic afilm exports with placeholder images. The tests read `tests/fixtures/roll-profile.toml`, a fixed profile, so changing your own `roll-profile.toml` never changes a test result.
 
 ## Status and next step
 
