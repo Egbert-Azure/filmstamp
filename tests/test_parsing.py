@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import filmstamp as fs
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-PROFILE_PATH = Path(__file__).resolve().parent.parent / "roll-profile.toml"
+PROFILE_PATH = Path(__file__).resolve().parent / "fixtures" / "roll-profile.toml"
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +38,7 @@ def camera(profile):
 
 
 # ---------------------------------------------------------------------------
-# Unit tests
+# §12 unit tests
 # ---------------------------------------------------------------------------
 
 def test_parse_aperture_ok():
@@ -141,7 +141,11 @@ def test_expected_frames_is_per_camera(profile):
 def test_film_stock_resolution(profile):
     stock, warned = fs.resolve_film_stock("R36 Ilford FP4 ", profile)
     assert warned is False
-    assert stock["name"] == "Ilford FP4 Plus 125"
+    assert stock["name"] == "Ilford FP4 Plus"
+
+    stock, warned = fs.resolve_film_stock("R60 Ilford HP5 ", profile)
+    assert warned is False
+    assert stock["name"] == "Ilford HP5 Plus"
 
     stock, warned = fs.resolve_film_stock("R55 GP3", profile)
     assert warned is False
@@ -248,7 +252,7 @@ def _extract_fixture(zip_name: str, tmp_path: Path) -> Path:
 
 
 def _fake_safe_root(tmp_path: Path) -> Path:
-    return tmp_path / "home" / "Pictures" / "Photos"
+    return tmp_path / "home" / "Pictures" / "Local-RAW-Files"
 
 
 def _fake_downloads_dir(tmp_path: Path) -> Path:
@@ -323,7 +327,7 @@ def test_all_four_rolls_pass_clean_dry_run(zip_name, tmp_path):
     assert "<table>" in html
     assert "frame-num" in html
 
-    # run-level header block: provenance, not per-row data
+    # run-level header block (§6.1): provenance, not per-row data
     assert "Run provenance" in html
     assert "13 logged / 13 expected for Pentacon Six TL" in html
 
@@ -333,7 +337,7 @@ def test_all_four_rolls_pass_clean_dry_run(zip_name, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Frame -> multiple files, --include, and partial-scan shortfalls
+# Frame -> multiple files, --include, and partial-scan shortfalls (§6.2)
 # ---------------------------------------------------------------------------
 
 def test_frame_maps_to_every_matching_file_by_default(tmp_path):
@@ -458,7 +462,7 @@ def test_file_mapping_to_unknown_frame_is_always_a_hard_error(tmp_path):
 
 
 def test_trailing_excess_under_logged_roll_warns_and_stamps_logged_frames(tmp_path):
-    # Trailing-excess case: files exist for frames 1..11 but the roll
+    # §6.2 rule 4, trailing-excess case: files exist for frames 1..11 but the roll
     # only logs 1..8, and every logged frame (1-8) already has a file — an
     # under-logged roll, not a data error.
     scan_dir = _make_r50_scan_folder(tmp_path, list(range(1, 12)))
@@ -719,7 +723,7 @@ def test_biometar_post_rename_export_names_resolve(camera, profile):
     # directly through the profile alias table instead.
     key_120, lens_120, _ = fs.resolve_lens("Biometar 2.8/120 mm", camera, profile)
     assert key_120 == "biometar-120"
-    assert lens_120["make"] == "Carl Zeiss Jena"
+    assert lens_120["make"] == "Zeiss Ikon"
     assert lens_120["model"] == "Biometar 120mm f/2.8 Zebra"
     assert lens_120["focal_length_mm"] == 120
 
@@ -755,7 +759,7 @@ def test_r54_mid_roll_lens_change(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_refuses_path_outside_safe_root(tmp_path):
-    safe_root = tmp_path / "home" / "Pictures" / "Photos"
+    safe_root = tmp_path / "home" / "Pictures" / "Local-RAW-Files"
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     with pytest.raises(fs.FilmstampError):
@@ -763,18 +767,18 @@ def test_refuses_path_outside_safe_root(tmp_path):
 
 
 def test_refuses_dotdot_traversal(tmp_path):
-    safe_root = tmp_path / "home" / "Pictures" / "Photos"
+    safe_root = tmp_path / "home" / "Pictures" / "Local-RAW-Files"
     safe_root.mkdir(parents=True)
     with pytest.raises(fs.FilmstampError, match=r"\.\."):
         fs.validate_scan_path(safe_root / "Pentacon" / ".." / ".." / "elsewhere", safe_root)
 
 
 def test_allows_symlinked_safe_root(tmp_path):
-    # Photos is itself a symlink into CloudStorage on the real machine —
+    # Local-RAW-Files is itself a symlink into CloudStorage on the real machine —
     # the check must follow it via resolve(), not string-match the raw path.
-    real_root = tmp_path / "CloudStorage" / "Photos"
+    real_root = tmp_path / "CloudStorage" / "Local-RAW-Files"
     (real_root / "Pentacon" / "R99").mkdir(parents=True)
-    linked_root = tmp_path / "home" / "Pictures" / "Photos"
+    linked_root = tmp_path / "home" / "Pictures" / "Local-RAW-Files"
     linked_root.parent.mkdir(parents=True)
     linked_root.symlink_to(real_root)
     fs.validate_scan_path(linked_root / "Pentacon" / "R99", linked_root)  # must not raise
@@ -978,7 +982,7 @@ def test_scan_folder_required_without_shorthand(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# --write
+# --write (§8, §10, §11)
 # ---------------------------------------------------------------------------
 
 def test_write_requires_review_in_the_same_run(tmp_path):
@@ -995,7 +999,7 @@ def test_write_requires_review_in_the_same_run(tmp_path):
 
 
 def test_write_aborts_on_midroll_gap(tmp_path):
-    # A trailing shortfall is a warning now, so this must be a genuine
+    # A trailing shortfall is a warning now (§6.2 rule 4), so this must be a genuine
     # mid-roll gap to still be a hard error.
     data_json = _extract_fixture("R55 GP3.zip", tmp_path)
     scan_dir = _make_scan_folder(tmp_path, skip_frames={6})
@@ -1062,12 +1066,13 @@ def test_write_force_restamp_does_not_duplicate_keywords(tmp_path):
         subject = tags.get("Subject")
         subject = [subject] if isinstance(subject, str) else subject
         # The roll keywords once, then at most one place keyword (GPS lookup).
-        assert subject[:3] == ["Shanghai GP3 100", "6x6", "Pentacon Six TL"], name
-        assert len(subject) <= 4, name
+        assert subject[:2] == ["Shanghai GP3 100", "6x6"], name
+        assert "Pentacon Six TL" not in subject, name   # emit_camera = false
+        assert len(subject) <= 3, name
         hier = tags.get("HierarchicalSubject")
         hier = [hier] if isinstance(hier, str) else hier
-        if len(subject) == 4:
-            assert hier == ["~WHERE|USA|Washington|" + subject[3]], name
+        if len(subject) == 3:
+            assert hier == ["~WHERE|USA|Washington|" + subject[2]], name
         else:  # no GPS, so no place
             assert hier is None, name
 
@@ -1273,7 +1278,7 @@ def test_write_reports_three_groups_on_partial_batch_failure(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Serials, fixed-lens bodies, R##.html as a permanent record
+# Phase 1b: serials, fixed-lens bodies, R##.html as a permanent record
 # ---------------------------------------------------------------------------
 
 def test_serials_written_and_verified_and_omitted_when_unset(tmp_path):
@@ -1310,6 +1315,8 @@ def test_fixed_lens_camera_resolves_default_without_fallback_flag(profile):
     ikonta = profile["cameras"]["zeiss ikon ikonta"]
     key, lens, used_fallback = fs.resolve_lens("", ikonta, profile)
     assert key == "tessar-105"
+    assert lens["make"] == "Zeiss Ikon"
+    assert ikonta["make"] == "Zeiss Ikon"  # the body's maker is unchanged
     assert lens["focal_length_mm"] == 105
     assert lens["lens_serial"] == "200001"
     assert used_fallback is False
@@ -1319,6 +1326,28 @@ def test_fixed_lens_camera_resolves_default_without_fallback_flag(profile):
 def test_ikonta_camera_name_resolves_from_afilm_string(profile):
     cam_key, camera = fs.resolve_camera("Zeiss Ikon Ikonta", profile)
     assert camera["model"] == "Ikonta 521/2"
+
+
+def test_camera_is_not_a_keyword_by_default(profile):
+    _, ikonta = fs.resolve_camera("Zeiss Ikon Ikonta", profile)
+    assert profile["keywords"]["emit_camera"] is False
+    kws = fs.build_keywords(profile, ikonta, {"name": "Ilford FP4 Plus"}, "")
+    assert kws == ["Ilford FP4 Plus", "6x9"]
+
+
+def test_camera_names_stay_in_the_force_own_set(profile):
+    vocab = fs.keyword_vocabulary(profile, [])
+    assert {"Pentacon Six TL", "Zeiss Ikon Ikonta 521/2", "Ikonta 521/2"} <= vocab
+
+
+def test_camera_keyword_uses_catalog_spelling_and_falls_back_to_model(profile):
+    profile = {**profile, "keywords": {**profile["keywords"], "emit_camera": True}}
+    _, ikonta = fs.resolve_camera("Zeiss Ikon Ikonta", profile)
+    assert "Zeiss Ikon Ikonta 521/2" in fs.build_keywords(profile, ikonta, None, "")
+    assert "Ikonta 521/2" not in fs.build_keywords(profile, ikonta, None, "")
+    assert ikonta["model"] == "Ikonta 521/2"  # EXIF Model is unchanged
+    _, pentacon = fs.resolve_camera("Pentacon", profile)
+    assert "Pentacon Six TL" in fs.build_keywords(profile, pentacon, None, "")
 
 
 def test_review_is_named_for_the_roll(tmp_path):
@@ -1390,7 +1419,7 @@ def test_failed_record_write_leaves_existing_record_in_place(tmp_path, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# export archive
+# Phase 1d: export archive (§4.3)
 # ---------------------------------------------------------------------------
 
 def test_write_archives_the_export_beside_the_scans(tmp_path):
@@ -1449,7 +1478,7 @@ def test_failed_verification_archives_nothing(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# contact sheet (`filmstamp sheet <folder>`)
+# Phase 2: contact sheet (`filmstamp sheet <folder>`)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -1725,7 +1754,7 @@ def test_sheet_unstamped_roll_uses_archived_export_beside_the_scans(tmp_path, ca
     _export_zip(scan_dir / "R99.afilm.zip")
     assert _sheet(scan_dir, _profile_for(tmp_path)) == 0
     out = capsys.readouterr().out
-    assert "Pentacon Six TL · R99 · Ilford FP4 Plus 125 · 2026 · Lab LabNr" in out
+    assert "Pentacon Six TL · R99 · Ilford FP4 Plus · 2026 · Lab LabNr" in out
     assert "Filled in from R99.afilm.zip: camera, film stock, year." in out
     assert "no EXIF" not in out
     assert "strips 3,3, 1 page(s)" in out
@@ -1864,7 +1893,7 @@ def test_failed_archive_after_verified_write_has_its_own_exit_code(tmp_path, mon
 
 
 # ---------------------------------------------------------------------------
-# Back-catalogue audit (report only)
+# Phase 4: back-catalogue audit (report only)
 # ---------------------------------------------------------------------------
 
 def _audit_setup(tmp_path: Path, n: int = 3):
@@ -2056,3 +2085,272 @@ def test_dry_run_says_when_the_saved_record_is_out_of_date(tmp_path, capsys):
     # a different lens would be stamped now: the saved record no longer matches
     assert fs.run(fs.parse_args(base + ["--lens", "mir-38b"])) == 0
     assert "OUT OF DATE" in capsys.readouterr().out
+
+
+# --- Lightroom guard (§11 rule 2) ---------------------------------------------------
+
+def _lightroom_stamp(path, **tags):
+    args = ["exiftool", "-overwrite_original", *[f"-{k}={v}" for k, v in tags.items()], str(path)]
+    subprocess.run(args, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("tags", [
+    {"XMP-xmp:CreatorTool": "Adobe Photoshop Lightroom Classic 15.6 (Macintosh)"},
+    {"XMP-xmpMM:HistorySoftwareAgent": "Adobe Photoshop Lightroom Classic 15.6 (Macintosh)"},
+    {"XMP-crs:Exposure2012": "0.5"},
+])
+def test_write_refuses_roll_with_lightroom_xmp(tmp_path, tags):
+    data_json = _extract_fixture("R55 GP3.zip", tmp_path)
+    scan_dir = _make_scan_folder(tmp_path)
+    _lightroom_stamp(sorted(scan_dir.glob("*.tif"))[3], **tags)
+    for extra in ([], ["--force"]):
+        args = fs.parse_args([str(data_json), str(scan_dir), "--profile", str(_profile_for(tmp_path)),
+                              "--write", "--lens", "biometar-80", *extra])
+        with pytest.raises(fs.FilmstampError, match="This roll is in Lightroom"):
+            fs.run(args)
+    # nothing was stamped, not even the unmarked files
+    assert not fs.find_already_stamped(sorted(scan_dir.glob("*.tif")))
+
+
+def test_dry_run_shows_lightroom_refusal(tmp_path, capsys):
+    data_json = _extract_fixture("R55 GP3.zip", tmp_path)
+    scan_dir = _make_scan_folder(tmp_path)
+    _lightroom_stamp(sorted(scan_dir.glob("*.tif"))[0],
+                     **{"XMP-xmp:CreatorTool": "Adobe Photoshop Lightroom Classic 15.6 (Macintosh)"})
+    args = fs.parse_args([str(data_json), str(scan_dir), "--profile", str(_profile_for(tmp_path))])
+    assert fs.run(args) == 0
+    assert "REFUSED: This roll is in Lightroom" in capsys.readouterr().out
+    html = next(scan_dir.glob("*.html")).read_text()
+    assert "This roll is in Lightroom" in html
+
+
+def test_filmstamp_own_xmp_is_not_a_lightroom_marker(tmp_path):
+    scan_dir = _make_scan_folder(tmp_path)
+    target = sorted(scan_dir.glob("*.tif"))[0]
+    _lightroom_stamp(target, **{"XMP-lr:HierarchicalSubject": "~WHERE|USA", "XMP-dc:Subject": "x"})
+    marked, _ = fs.find_lightroom_files(scan_dir)
+    assert marked == []
+
+
+def test_fixture_folders_are_not_marked(tmp_path):
+    scan_dir = _make_scan_folder(tmp_path)
+    assert fs.find_lightroom_files(scan_dir) == ([], [])
+
+
+# --- verification of the 18 Oct tags (rule 12) --------------------------------------
+
+def _good_actual(rec, camera, identity, keywords):
+    tags = fs.build_frame_tags(rec, camera, identity, keywords)
+    actual = {k.split(":")[-1]: v for k, v in tags.items() if v not in ("", [])}
+    actual["ExposureTime"] = 0.004  # read back with -n, as a number
+    return actual
+
+
+def test_verify_checks_iptc_keywords_marked_and_weighted_flat():
+    camera = {"make": "M", "model": "X"}
+    identity = {"artist": "A", "copyright": "© 2026 A"}
+    rec = _minimal_record()
+    keywords = ["Ilford FP4 Plus", "6x6"]
+
+    good = _good_actual(rec, camera, identity, keywords)
+    assert fs.verify_frame_tags(rec, camera, identity, keywords, good) == []
+
+    stale = dict(good, Keywords=["6x6"])
+    assert any("IPTC Keywords" in m for m in fs.verify_frame_tags(rec, camera, identity, keywords, stale))
+
+    unmarked = {k: v for k, v in good.items() if k != "Marked"}
+    assert any("Marked" in m for m in fs.verify_frame_tags(rec, camera, identity, keywords, unmarked))
+
+    flat = dict(good, WeightedFlatSubject=["6x6"])
+    assert any("WeightedFlatSubject" in m for m in fs.verify_frame_tags(rec, camera, identity, keywords, flat))
+
+    # no copyright configured: Marked must be absent
+    no_copy = _good_actual(rec, camera, {}, keywords)
+    assert fs.verify_frame_tags(rec, camera, {}, keywords, no_copy) == []
+    assert any("Marked" in m for m in fs.verify_frame_tags(rec, camera, {}, keywords, dict(no_copy, Marked="True")))
+
+
+# --- pre-import --force: clean rewrite of filmstamp's own keywords -------------------
+
+def _empty_existing(**kw):
+    base = {"Subject": [], "HierarchicalSubject": [], "Keywords": []}
+    base.update(kw)
+    return base
+
+
+def test_clean_rewrite_removes_old_place_and_retired_stock_and_flags_unknown():
+    prof = fs.load_profile(PROFILE_PATH)
+    vocab = fs.keyword_vocabulary(prof, ["Ilford FP4 Plus", "6x6", "Pentacon Six TL"])
+    tags = {"XMP-dc:Subject": ["Ilford FP4 Plus", "6x6", "Pentacon Six TL", "Sedona"],
+            "XMP-lr:HierarchicalSubject": ["~WHERE|USA|Arizona|Sedona"], "IPTC:Keywords": []}
+    existing = _empty_existing(
+        Subject=["Ilford FP4 Plus 125", "6x6", "West Sedona"],          # retired stock, old place spelling
+        Keywords=["Ilford FP4 Plus 125", "OldTown"],                     # OldTown: only the hierarchy knows it
+        HierarchicalSubject=["~WHERE|USA|Arizona|OldTown"])
+    cleaned, unknown = fs.clean_keyword_tags(tags, existing, vocab, "~WHERE")
+    assert unknown == []
+    assert cleaned["XMP-dc:Subject"] == ["Ilford FP4 Plus", "6x6", "Pentacon Six TL", "Sedona"]
+    assert cleaned["IPTC:Keywords"] == cleaned["XMP-dc:Subject"]
+    assert cleaned["XMP-lr:HierarchicalSubject"] == ["~WHERE|USA|Arizona|Sedona"]
+
+    _, unknown = fs.clean_keyword_tags(tags, _empty_existing(Subject=["Portfolio", "6x6"]), vocab, "~WHERE")
+    assert unknown == ["Portfolio"]
+
+
+def test_force_restamp_removes_retired_name_and_refuses_unknown_keyword(tmp_path):
+    data_json = _extract_fixture("R55 GP3.zip", tmp_path)
+    scan_dir = _make_scan_folder(tmp_path)
+    profile_path = _profile_for(tmp_path)
+    base = [str(data_json), str(scan_dir), "--profile", str(profile_path), "--write", "--lens", "biometar-80"]
+    assert fs.run(fs.parse_args(base)) == 0
+    target = sorted(scan_dir.glob("*.tif"))[0]
+
+    def keywords(path):
+        out = subprocess.run(["exiftool", "-s3", "-sep", "|", "-XMP-dc:Subject", str(path)],
+                             capture_output=True, text=True).stdout.strip()
+        return out.split("|") if out else []
+
+    # a retired stock name is removed by a forced re-stamp
+    subprocess.run(["exiftool", "-overwrite_original", "-XMP-dc:Subject+=Ilford FP4 Plus 125",
+                    "-IPTC:Keywords+=Ilford FP4 Plus 125", str(target)], check=True, capture_output=True)
+    assert "Ilford FP4 Plus 125" in keywords(target)
+    assert fs.run(fs.parse_args(base + ["--force"])) == 0
+    assert "Ilford FP4 Plus 125" not in keywords(target)
+    assert "Shanghai GP3 100" in keywords(target)
+
+    # a keyword filmstamp could not have written refuses the whole roll and names it
+    subprocess.run(["exiftool", "-overwrite_original", "-XMP-dc:Subject+=Portfolio", str(target)],
+                   check=True, capture_output=True)
+    before = keywords(target)
+    with pytest.raises(fs.FilmstampError, match="Portfolio"):
+        fs.run(fs.parse_args(base + ["--force"]))
+    assert keywords(target) == before
+
+
+# --- [filters]: --filter accepts only catalog-spelled names -------------------------
+
+def test_filter_names_are_exact_catalog_spelling(profile):
+    assert fs.resolve_filter("", profile) == ""
+    for name in ("yellow filter", "red filter", "CPL filter"):
+        assert fs.resolve_filter(name, profile) == name
+    for bad in ("Yellow Filter", "yellow", "cpl filter", "orange filter"):
+        with pytest.raises(fs.FilmstampError, match="Unknown filter") as exc:
+            fs.resolve_filter(bad, profile)
+        assert "'CPL filter'" in str(exc.value)
+
+
+def test_filter_names_are_in_the_force_own_set(profile):
+    assert {"yellow filter", "red filter", "CPL filter"} <= fs.keyword_vocabulary(profile, [])
+
+
+def test_unknown_filter_stops_the_run(tmp_path):
+    data_json = _extract_fixture("R55 GP3.zip", tmp_path)
+    scan_dir = _make_scan_folder(tmp_path)
+    args = fs.parse_args([str(data_json), str(scan_dir), "--profile", str(_profile_for(tmp_path)),
+                          "--filter", "Yellow Filter"])
+    with pytest.raises(fs.FilmstampError, match="Unknown filter"):
+        fs.run(args)
+
+
+# --- fill: additive back-catalogue write (phase 2, Part C) --------------------------
+
+def _lightroom_seed(scan_dir, subject=("Portfolio", "Ilford FP4 Plus 125")):
+    """Synthetic Lightroom-written files: Lightroom agent, a Title, values that differ from afilm."""
+    for p in sorted(scan_dir.glob("*.tif")):
+        args = ["-XMP-xmp:CreatorTool=Adobe Photoshop Lightroom Classic 15.6 (Macintosh)",
+                "-XMP-dc:Title=Held In Place", "-EXIF:Artist=Someone Else",
+                "-EXIF:DateTimeOriginal=2020:01:01 00:00:00",
+                "-EXIF:GPSLatitude=10", "-EXIF:GPSLatitudeRef=N",
+                "-EXIF:GPSLongitude=20", "-EXIF:GPSLongitudeRef=E"]
+        args += [f"-XMP-dc:Subject+={s}" for s in subject] + [f"-IPTC:Keywords+={s}" for s in subject]
+        _exiftool(*args, p)
+
+
+def _read(path, *names):
+    out = subprocess.run(["exiftool", "-json", "-n", "-sep", "|", *names, str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)[0]
+
+
+def _fill(export, scan_dir, profile, *extra):
+    return fs.main(["fill", str(export), str(scan_dir), "--profile", profile, *extra])
+
+
+def test_fill_dry_run_writes_nothing_and_prints_the_lightroom_steps(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path)
+    _lightroom_seed(scan_dir)
+    before = {p.name: p.read_bytes() for p in scan_dir.iterdir()}
+    assert _fill(export, scan_dir, profile) == 0
+    out = capsys.readouterr().out
+    assert "Save Metadata to Files" in out and "Read Metadata from Files" in out
+    assert "Nothing was written" in out
+    assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == before
+
+
+def test_fill_adds_only_absent_tags_never_overwrites_never_clears(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path)
+    _lightroom_seed(scan_dir)
+    assert _fill(export, scan_dir, profile, "--write") == 0
+    assert "nothing existing was changed or removed" in capsys.readouterr().out
+    for p in sorted(scan_dir.glob("*.tif")):
+        t = _read(p, "-Title", "-Artist", "-DateTimeOriginal", "-GPSLatitude", "-Subject", "-Keywords",
+                  "-Make", "-Model", "-Copyright", "-Marked", "-ISO")
+        # nothing overwritten: the values Lightroom's files had are untouched
+        assert t["Title"] == "Held In Place"
+        assert t["Artist"] == "Someone Else"
+        assert t["DateTimeOriginal"] == "2020:01:01 00:00:00"
+        assert t["GPSLatitude"] == 10
+        # nothing cleared, keywords only added
+        assert "Portfolio" in t["Subject"] and "Ilford FP4 Plus 125" in t["Subject"]
+        assert "Portfolio" in t["Keywords"]
+        # what was absent is now there, with the catalog names
+        assert "Ilford FP4 Plus" in t["Subject"] and "6x6" in t["Subject"]
+        assert "Ilford FP4 Plus" in t["Keywords"]
+        assert t["Make"] and t["Model"] == "Pentacon Six TL" and t["ISO"] and t["Copyright"]
+        assert str(t["Marked"]).lower() == "true"
+    # a second run has nothing left to add and changes no byte
+    snapshot = {p.name: p.read_bytes() for p in scan_dir.iterdir()}
+    assert _fill(export, scan_dir, profile, "--write") == 0
+    assert "Nothing to add" in capsys.readouterr().out
+    assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == snapshot
+
+
+def test_fill_never_removes_a_retired_keyword_but_says_so(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path)
+    _lightroom_seed(scan_dir)
+    capsys.readouterr()
+    assert _fill(export, scan_dir, profile, "--write") == 0
+    out = capsys.readouterr().out
+    assert "retired keyword 'Ilford FP4 Plus 125' is in the file; remove it in Lightroom" in out
+    assert "Ilford FP4 Plus 125" in _read(sorted(scan_dir.glob("*.tif"))[0], "-Subject")["Subject"]
+
+
+def test_fill_rejects_force(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path)
+    _lightroom_seed(scan_dir)
+    before = {p.name: p.read_bytes() for p in scan_dir.iterdir()}
+    assert _fill(export, scan_dir, profile, "--write", "--force") == 1
+    assert "--force is rejected" in capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == before
+
+
+def test_fill_needs_evidence_that_save_metadata_to_files_happened(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path)   # plain files: no Lightroom XMP, no Title
+    before = {p.name: p.read_bytes() for p in scan_dir.iterdir()}
+    assert _fill(export, scan_dir, profile, "--write") == 1
+    assert "Save Metadata to Files" in capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == before
+
+
+def test_stamp_still_refuses_the_roll_that_fill_accepts(tmp_path):
+    scan_dir, export, profile = _audit_setup(tmp_path)
+    _lightroom_seed(scan_dir)
+    with pytest.raises(fs.FilmstampError, match="This roll is in Lightroom"):
+        fs.run(fs.parse_args([str(export), str(scan_dir), "--profile", profile, "--write", "--lens", "biometar-80"]))
+
+
+def test_fill_verification_catches_an_overwrite():
+    before = {"Artist": "Someone Else", "Subject": ["Portfolio"]}
+    assert fs.verify_fill({"EXIF:Copyright": "c"}, before, {**before, "Copyright": "c"}) == []
+    assert any("Artist" in m for m in fs.verify_fill({}, before, {"Artist": "Jane Doe", "Subject": ["Portfolio"]}))
+    assert any("lost" in m for m in fs.verify_fill({}, before, {"Artist": "Someone Else", "Subject": []}))

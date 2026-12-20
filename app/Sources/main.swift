@@ -2,8 +2,11 @@
 //
 // The app contains no stamping logic. It runs the repo's `filmstamp` launcher (which uses the
 // repo's own virtualenv), so the CLI and the app can never disagree, and shows what the tool
-// reports.
+// reports. See docs/filmstamp-phase2.md, Part F.
 //
+//   Positives      colour rolls only, before Stamp: moves SmartConvert's TIFFs from their
+//                  subfolder into the roll folder as <master>-positive.tif. Same gate as
+//                  Write: the dry run runs by itself, Move waits for it.
 //   Stamp          type R## or drop the afilm zip / roll folder. The check (dry run) runs by
 //                  itself; Write stays disabled until a check has passed for exactly these
 //                  inputs, and disables again the moment an input changes.
@@ -40,7 +43,7 @@ enum Tool {
             if let p = ProcessInfo.processInfo.environment["FILMSTAMP_REPO"] { return URL(fileURLWithPath: p) }
             if let p = UserDefaults.standard.string(forKey: defaultsKey) { return URL(fileURLWithPath: p) }
             return FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Documents/GitHub/filmstamp")
+                .appendingPathComponent("Developer/filmstamp")
         }
         set { UserDefaults.standard.set(newValue.path, forKey: defaultsKey) }
     }
@@ -54,7 +57,7 @@ enum Tool {
         if !fm.isExecutableFile(atPath: launcher.path) {
             found.append("The filmstamp tool was not found at \(repo.path). Use “Locate filmstamp folder…”.")
         } else if !fm.isExecutableFile(atPath: repo.appendingPathComponent(".venv/bin/python").path) {
-            found.append("The tool's virtualenv is missing at \(repo.path)/.venv — create it in that folder with: python3 -m venv .venv && .venv/bin/pip install jinja2 timezonefinder")
+            found.append("The tool's virtualenv is missing at \(repo.path)/.venv — create it in that folder with Python 3.11 or newer, e.g.: python3.14 -m venv .venv && .venv/bin/pip install jinja2 timezonefinder pillow reverse_geocoder")
         }
         let exiftool = ["/opt/homebrew/bin/exiftool", "/usr/local/bin/exiftool", "/usr/bin/exiftool"]
         if !exiftool.contains(where: { fm.isExecutableFile(atPath: $0) }) {
@@ -305,6 +308,8 @@ final class StampModel: ObservableObject {
     @Published var lensFrames: [Int] = []
     @Published var lensChoices: [Int: String] = [:]
     @Published var lensOptions: [LensOption] = []
+    /// The tool found Lightroom-written XMP in the roll folder and refuses to write it.
+    @Published var inLightroom = false
 
     private var checkedKey: String?
     private var overrideRoll: String?
@@ -330,7 +335,7 @@ final class StampModel: ObservableObject {
     var rollID: String { roll.trimmingCharacters(in: .whitespaces).uppercased() }
 
     /// The write gate. Not a checkbox: it is derived from what was actually checked.
-    var canWrite: Bool { busy == nil && checkOK && checkedKey == currentKey && !written && lensUnpicked.isEmpty }
+    var canWrite: Bool { busy == nil && checkOK && checkedKey == currentKey && !written && lensUnpicked.isEmpty && !inLightroom }
 
     func rollEdited() {
         // A drop sets the roll programmatically and has already started its own check.
@@ -358,7 +363,7 @@ final class StampModel: ObservableObject {
     }
 
     private func reset() {
-        checkOK = false; checkedKey = nil; written = false; outcome = nil
+        checkOK = false; checkedKey = nil; written = false; outcome = nil; inLightroom = false
         lensFrames = []; lensChoices = [:]
         reviewURL = nil      // never show a previous roll's review under a new roll
         checkMessage = .info
@@ -403,10 +408,13 @@ final class StampModel: ObservableObject {
                 lensFrames = Array(Set(lensFrames).union(blank)).sorted()
                 if lensOptions.isEmpty { lensOptions = await loadLenses() }
             }
-            checkText = lensUnpicked.isEmpty
+            inLightroom = r.out.contains("This roll is in Lightroom")
+            checkText = inLightroom
+                ? "This roll is in Lightroom. Make corrections there. Nothing can be written from here."
+                : lensUnpicked.isEmpty
                 ? "Check passed — \(warnings) warning(s). Compare each scan with its phone snap, then Write."
                 : "No lens is recorded for frame(s) \(lensUnpicked.map(String.init).joined(separator: ", ")). Pick the lens below, then Write."
-            if !lensUnpicked.isEmpty { checkMessage = .warn }
+            if !lensUnpicked.isEmpty || inLightroom { checkMessage = .warn }
             showReview(from: r.out)
         } else {
             checkMessage = .error
@@ -432,7 +440,7 @@ final class StampModel: ObservableObject {
     }
 
     func write(force: Bool) async {
-        guard busy == nil, canWrite || (force && checkOK) else { return }
+        guard busy == nil, !inLightroom, canWrite || (force && checkOK) else { return }
         busy = "Writing and verifying every file…"
         var args = baseArgs + ["--write", "--no-open"]
         if force { args.append("--force") }
@@ -514,7 +522,7 @@ struct StampView: View {
                                 forceConfirm.value = ""; showForce.value = false
                                 Task { await m.write(force: true) }
                             }
-                            .disabled(forceConfirm.value.uppercased() != m.rollID || !(m.checkOK) || m.busy != nil)
+                            .disabled(forceConfirm.value.uppercased() != m.rollID || !(m.checkOK) || m.inLightroom || m.busy != nil)
                         }
                     }
                 }
@@ -572,6 +580,180 @@ struct StampView: View {
             Text(label).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
             Text(path ?? "—").font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
         }
+    }
+}
+
+// MARK: - Positives
+
+/// Colour rolls only. SmartConvert saves its TIFFs into a subfolder, which Stamp and the
+/// contact sheet never look at; `filmstamp positives` moves each one up, named after its
+/// master scan with -positive.tif. The dry run runs by itself, and Move is enabled only after
+/// it passed for exactly this folder and this Replace setting.
+@MainActor
+final class PositivesModel: ObservableObject {
+    nonisolated static let hint = "Colour rolls, after SmartConvert: type a roll number like R56, or drop the roll folder. Black-and-white rolls go straight to Stamp."
+
+    @Published var roll = ""
+    @Published var folder: String?
+    @Published var replace = false
+    @Published var busy: String?
+    @Published var message: (kind: Banner.Kind, text: String) = (.info, PositivesModel.hint)
+    @Published var log = ""
+    /// Files the passed dry run would move.
+    @Published var pending = 0
+    @Published var moved = false
+
+    private var checkedKey: String?
+    private var overrideRoll: String?
+    private var task: Task<Void, Never>?
+
+    var rollID: String { roll.trimmingCharacters(in: .whitespaces).uppercased() }
+    var currentKey: String { "\(folder ?? "")|\(replace)" }
+    var canMove: Bool { busy == nil && folder != nil && checkedKey == currentKey && pending > 0 && !moved }
+
+    func rollEdited() {
+        // A dropped folder sets the roll programmatically and has already started its check.
+        if rollID == overrideRoll { return }
+        overrideRoll = nil
+        folder = nil
+        reset()
+        task?.cancel()
+        guard isShorthand(rollID) else { return }
+        task = Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if Task.isCancelled { return }
+            let asked = rollID
+            let r = await resolveRoll(asked)
+            if Task.isCancelled || asked != rollID { return }   // superseded by a newer roll
+            folder = r?.scanFolder
+            guard folder != nil else {
+                message = (.error, r?.errors.last ?? "Roll folder not found.")
+                return
+            }
+            await check()
+        }
+    }
+
+    func apply(_ d: Dropped) {
+        guard busy == nil else { return }   // a tool run is in flight; ignore the drop
+        task?.cancel()
+        switch d {
+        case .folder(let r, let p):
+            roll = r; overrideRoll = r; folder = p
+            reset()
+            task = Task { await check() }
+        case .export(let r, _):
+            roll = r
+            rollEdited()
+        }
+    }
+
+    private func reset() {
+        checkedKey = nil; pending = 0; moved = false; log = ""
+        message = (.info, isShorthand(rollID) ? "Looking for the roll folder…" : Self.hint)
+    }
+
+    private var args: [String] { ["positives", folder ?? ""] + (replace ? ["--force"] : []) }
+
+    /// The dry run: lists what would move, moves nothing.
+    func check() async {
+        guard folder != nil, busy == nil else { return }
+        let key = currentKey
+        busy = "Checking (nothing is moved)…"
+        checkedKey = nil; pending = 0; moved = false
+        let r = await Tool.run(args)
+        busy = nil
+        guard key == currentKey else { return }   // inputs changed while it ran
+        log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
+        guard r.status == 0 else {
+            let err = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = (.error, err.isEmpty ? "The check failed (exit \(r.status))." : err)
+            return
+        }
+        checkedKey = key
+        pending = Int(firstMatch(#"Add --write to move (\d+) file"#, in: r.out) ?? "") ?? 0
+        let skipped = r.out.contains("\nSkipped ") || r.out.hasPrefix("Skipped ")
+        if pending > 0 {
+            message = (.ok, "\(pending) file(s) ready to move into the roll folder. Check the list, then Move.")
+        } else {
+            let last = r.out.split(separator: "\n").last.map(String.init) ?? "Nothing to move."
+            message = (.info, last + (skipped && !replace
+                ? " To put newer files from the subfolder in their place, tick Replace." : ""))
+        }
+    }
+
+    func move() async {
+        guard canMove else { return }
+        busy = "Moving…"
+        let r = await Tool.run(args + ["--write"])
+        busy = nil
+        log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
+        moved = true
+        if r.status == 0, let done = firstMatch(#"^(Moved \d+ file\(s\) into .+)$"#, in: r.out) {
+            message = (.ok, done + " Next: Stamp.")
+        } else {
+            let err = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = (.error, err.isEmpty ? "The move failed (exit \(r.status))." : err)
+        }
+    }
+}
+
+struct PositivesView: View {
+    @StateObject private var m = PositivesModel()
+    @StateObject private var targeted = Local(false)
+    @StateObject private var problems = Local(Tool.problems())
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            EnvironmentBanner(problems: $problems.value)
+            HStack {
+                Text("Roll").font(.headline)
+                TextField("R56", text: $m.roll)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 120)
+                    .onChange(of: m.roll) { m.rollEdited() }
+                    .disabled(m.busy != nil)
+                DropZone(label: "or drop the roll folder here", targeted: $targeted.value)
+                    .onDrop(of: [.fileURL], isTargeted: $targeted.value) { providers in
+                        guard m.busy == nil else { return false }
+                        return loadDroppedURL(providers) { url in if let d = classifyDrop(url) { m.apply(d) } }
+                    }
+            }
+            HStack(spacing: 6) {
+                Image(systemName: m.folder == nil ? "xmark.circle" : "checkmark.circle")
+                    .foregroundStyle(m.folder == nil ? Color.secondary : Color.green)
+                Text("roll folder").foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+                Text(m.folder ?? "—").font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            }
+            if let busy = m.busy { ProgressView(busy).controlSize(.small) }
+            Banner(kind: m.message.kind, text: m.message.text)
+            ScrollView {
+                Text(m.log)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+            HStack {
+                Button(action: { Task { await m.move() } }) {
+                    Label("Move", systemImage: "arrow.up.doc").frame(minWidth: 90)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!m.canMove || !problems.value.isEmpty)
+                .help("Enabled only after a check has passed for exactly this folder")
+                Button("Check again") { Task { await m.check() } }
+                    .disabled(m.busy != nil || m.folder == nil)
+                Toggle("Replace existing -positive.tif (the old one is kept in the subfolder)", isOn: $m.replace)
+                    .onChange(of: m.replace) { Task { await m.check() } }
+                    .disabled(m.busy != nil || m.folder == nil)
+                Spacer()
+                if let f = m.folder {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f)]) }
+                }
+            }
+        }
+        .padding(14)
     }
 }
 
@@ -797,6 +979,15 @@ enum SelfTest {
         check(m.outcome?.kind == .ok, "write verified: \(m.outcome?.text.replacingOccurrences(of: "\n", with: " / ") ?? "-")")
         check(!m.canWrite, "write disabled after writing (no double write)")
 
+        let pos = PositivesModel()
+        pos.roll = roll
+        pos.rollEdited()
+        for _ in 0..<40 where pos.log.isEmpty && pos.message.kind != .error {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        check(!pos.log.isEmpty && pos.message.kind != .error, "positives: dry run ran: \(pos.message.text)")
+        check(pos.canMove == (pos.pending > 0), "positives: Move enabled only when there is something to move")
+
         let s = SheetModel()
         s.roll = roll
         s.rollEdited()
@@ -835,12 +1026,21 @@ struct FilmstampApp: App {
 
     var body: some Scene {
         WindowGroup("Filmstamp") {
-            TabView {
-                StampView().tabItem { Label("Stamp", systemImage: "film") }
-                SheetView().tabItem { Label("Contact sheet", systemImage: "square.grid.3x3") }
-                SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
-            }
-            .frame(minWidth: 980, minHeight: 720)
+            RootView().frame(minWidth: 980, minHeight: 720)
+        }
+    }
+}
+
+/// Tabs in workflow order (Positives comes before Stamp); the window opens on Stamp, since
+/// most rolls are black and white and skip Positives.
+struct RootView: View {
+    @StateObject private var tab = Local("stamp")
+    var body: some View {
+        TabView(selection: $tab.value) {
+            PositivesView().tabItem { Label("Positives", systemImage: "arrow.up.doc") }.tag("positives")
+            StampView().tabItem { Label("Stamp", systemImage: "film") }.tag("stamp")
+            SheetView().tabItem { Label("Contact sheet", systemImage: "square.grid.3x3") }.tag("sheet")
+            SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag("settings")
         }
     }
 }

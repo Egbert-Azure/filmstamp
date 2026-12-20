@@ -149,6 +149,12 @@
   <h1>{{ roll_name }}{% if roll_number %} <span style="color:var(--muted)">· R{{ roll_number }}</span>{% endif %}</h1>
   <p class="subtitle">{{ frame_count }} frame(s) reconciled — generated {{ generated_at }}</p>
 
+  {% if lightroom_marked %}
+  <div class="run-status failed">
+    <strong>Refused — {{ lightroom_message }}</strong>
+    <div class="detail">{{ lightroom_marked|length }} file(s) carry Lightroom XMP: {{ lightroom_marked[:5]|join(', ') }}{% if lightroom_marked|length > 5 %} …{% endif %}</div>
+  </div>
+  {% endif %}
   {% if write_status is none %}
   <div class="run-status dryrun">
     Dry run — no files were written.

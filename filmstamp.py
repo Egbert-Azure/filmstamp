@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""filmstamp — pre-import metadata stamper for afilm roll exports."""
+"""filmstamp — pre-import metadata stamper for afilm roll exports.
+
+See docs/filmstamp-architecture.md for the full spec.
+"""
 
 from __future__ import annotations
 
@@ -172,7 +175,7 @@ def parse_roll_number(name: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Field parsing
+# Field parsing (§8.1)
 # ---------------------------------------------------------------------------
 
 def parse_aperture(raw: str) -> float:
@@ -270,7 +273,7 @@ def load_frames(roll: dict) -> list[FrameSource]:
 
 
 # ---------------------------------------------------------------------------
-# Timezone resolution
+# Timezone resolution (§5.4)
 # ---------------------------------------------------------------------------
 
 METHOD_LABELS = {
@@ -355,7 +358,7 @@ def format_capture_time(dt_local: datetime, zone: ZoneInfo) -> tuple[str, str, s
 
 
 # ---------------------------------------------------------------------------
-# Frame <-> file mapping
+# Frame <-> file mapping (§6)
 # ---------------------------------------------------------------------------
 
 _FRAME_NUM_RE = re.compile(r"(\d+)(?!.*\d)")
@@ -412,7 +415,7 @@ def build_mapping(
 
     # A frame maps to every file whose parsed frame number matches, not to one — the
     # source scan and the converted positive are the same exposure and both get
-    # identical metadata. Multiple files per frame is normal, not an error.
+    # identical metadata (§6.2). Multiple files per frame is normal, not an error.
     mapping: dict[int, list[Path]] = {}
     for f in files:
         if f.name in overrides:
@@ -432,7 +435,7 @@ def build_mapping(
 
     missing = sorted(frame_set - mapped_set - explained_gaps)
 
-    # Trailing-excess case: files map to frames 1..n but the roll only
+    # §6.2 rule 4, trailing-excess case: files map to frames 1..n but the roll only
     # logs 1..m (m < n) — an under-logged roll, not a data error, PROVIDED every
     # logged frame 1..m already has a file. If any logged frame is still missing
     # (mid-roll gap or otherwise), an unexplained excess above m is left as a hard
@@ -542,12 +545,31 @@ def lookup_where(records: list["FrameRecord"], profile: dict) -> list[str]:
     return notices
 
 
+def keyword_leaf(keyword: str) -> str:
+    """The keyword's own name: the last level of a `Parent|Child|Name` path."""
+    return keyword.rsplit("|", 1)[-1]
+
+
+def keyword_paths(keywords: list[str]) -> list[str]:
+    """The keywords given as full paths through [keywords.parents]."""
+    return [k for k in keywords if "|" in k]
+
+
 def frame_keywords(record: "FrameRecord", keywords: list[str]) -> list[str]:
-    return keywords + ([record.where[-1]] if record.where else [])
+    """XMP-dc:Subject and IPTC:Keywords: every keyword by its own name (a path gives its
+    last level), then the place name."""
+    return [keyword_leaf(k) for k in keywords] + ([record.where[-1]] if record.where else [])
 
 
 def where_hierarchy(record: "FrameRecord", profile_root: str) -> list[str]:
     return [f"{profile_root}|" + "|".join(record.where)] if record.where else []
+
+
+def frame_hierarchy(record: "FrameRecord", keywords: list[str], where_root: str) -> list[str]:
+    """XMP-lr:HierarchicalSubject: the keyword paths, then the place path. Lightroom and
+    LightCraft both file a keyword under its path; LightCraft puts a keyword that comes
+    without one at the top level of its keyword list."""
+    return keyword_paths(keywords) + where_hierarchy(record, where_root)
 
 
 def build_frame_records(
@@ -731,15 +753,37 @@ def build_keywords(
     kw_cfg = profile.get("keywords", {})
     keywords: list[str] = []
     if kw_cfg.get("emit_film_stock", True) and stock:
-        keywords.append(stock["name"])
+        keywords.append(placed_keyword(profile, "film_stock", stock["name"]))
     if kw_cfg.get("emit_film_format", True) and camera.get("film_format"):
-        keywords.append(camera["film_format"])
-    if kw_cfg.get("emit_camera", True) and camera.get("model"):
-        keywords.append(camera["model"])
+        keywords.append(placed_keyword(profile, "film_format", camera["film_format"]))
+    if kw_cfg.get("emit_camera", True) and (camera.get("keyword") or camera.get("model")):
+        keywords.append(placed_keyword(profile, "camera", camera.get("keyword") or camera["model"]))
     if kw_cfg.get("emit_filter", True) and filter_name:
-        keywords.append(filter_name)
+        keywords.append(placed_keyword(profile, "filter", filter_name))
     keywords.extend(kw_cfg.get("extra", []))
     return keywords
+
+
+KEYWORD_PARENT_KINDS = ("film_stock", "film_format", "camera", "filter")
+
+
+def keyword_parent(profile: dict, kind: str) -> str:
+    """The parent path [keywords.parents] gives a kind of keyword, e.g. "~FILM|~Filmstock";
+    empty when none is set. Levels are trimmed, empty levels dropped."""
+    parents = profile.get("keywords", {}).get("parents", {})
+    if not isinstance(parents, dict):
+        raise FilmstampError('[keywords.parents] must be a table, e.g. film_stock = "~FILM|~Filmstock".')
+    parent = parents.get(kind, "")
+    if not isinstance(parent, str):
+        raise FilmstampError(f'[keywords.parents] {kind} must be text, e.g. "~FILM|~Filmstock".')
+    return "|".join(level.strip() for level in parent.split("|") if level.strip())
+
+
+def placed_keyword(profile: dict, kind: str, name: str) -> str:
+    """The keyword as written: a full path when [keywords.parents] names a parent for its
+    kind, so it lands in the same place in the keyword tree as on older rolls."""
+    parent = keyword_parent(profile, kind)
+    return f"{parent}|{name}" if parent else name
 
 
 # ---------------------------------------------------------------------------
@@ -804,13 +848,13 @@ def load_export(export_path: Path) -> tuple[dict, Path | None, tempfile.Temporar
 
 
 # ---------------------------------------------------------------------------
-# Safety
+# Safety (§11)
 # ---------------------------------------------------------------------------
 
 def validate_scan_path(scan_folder: Path, safety_root: Path) -> None:
     if ".." in scan_folder.parts:
         raise FilmstampError(f"Refusing a path containing '..': {scan_folder}")
-    # Photos is symlinked and Synology-backed: compare resolved (canonical,
+    # Local-RAW-Files is symlinked and Synology-backed: compare resolved (canonical,
     # symlink-following) paths, never raw strings — a string check can be defeated
     # in either direction by the CloudStorage indirection.
     resolved = scan_folder.resolve()
@@ -875,6 +919,47 @@ def generate_scan_thumbnail(scan_path: Path, out_dir: Path, max_dim: int = 240) 
     return out_path if out_path.exists() else None
 
 
+IN_LIGHTROOM_MESSAGE = (
+    "This roll is in Lightroom. Make corrections there. The back catalogue is handled "
+    "only by the planned audit/--fill sequence."
+)
+
+
+def find_lightroom_files(folder: Path) -> tuple[list[Path], list[Path]]:
+    """(files carrying Lightroom-written XMP, cloud placeholders that could not be read).
+
+    Markers: a Lightroom software agent in the XMP edit history or CreatorTool, or any
+    XMP-crs (Camera Raw settings) tag. XMP-lr tags are NOT a marker: filmstamp writes
+    XMP-lr:HierarchicalSubject itself. The limit: no marker is not proof that the roll
+    was never imported (Lightroom writes XMP only when told to or when auto-write is
+    on), and a placeholder cannot be read without a download, so it is only reported."""
+    candidates, placeholders = [], []
+    for p in sorted(folder.iterdir()):
+        if p.is_file() and p.suffix.lower() in SHEET_EXTENSIONS:
+            (placeholders if is_cloud_placeholder(p) else candidates).append(p)
+    marked: list[Path] = []
+    for i in range(0, len(candidates), 200):
+        chunk = candidates[i:i + 200]
+        proc = subprocess.run(
+            ["exiftool", "-G1", "-json", "-XMP-xmpMM:HistorySoftwareAgent",
+             "-XMP-xmp:CreatorTool", "-XMP-crs:All", *[str(p) for p in chunk]],
+            capture_output=True, text=True,
+        )
+        for rec in json.loads(proc.stdout or "[]"):
+            hit = any(k.startswith("XMP-crs:") for k in rec) or any(
+                "lightroom" in str(rec.get(k, "")).lower()
+                for k in ("XMP-xmpMM:HistorySoftwareAgent", "XMP-xmp:CreatorTool")
+            )
+            if hit:
+                marked.append(Path(rec["SourceFile"]))
+    return marked, placeholders
+
+
+def lightroom_notice(marked: list[Path]) -> str:
+    names = ", ".join(p.name for p in marked[:5]) + (" ..." if len(marked) > 5 else "")
+    return f"{IN_LIGHTROOM_MESSAGE} ({len(marked)} file(s) carry Lightroom XMP: {names})"
+
+
 def build_write_status(write_result: "WriteResult | None") -> dict | None:
     """None means the run never attempted a write (a real dry run). Otherwise the
     review page must show what actually landed on disk, not what was intended."""
@@ -924,6 +1009,7 @@ def render_review_html(
     unscanned_frames: list[int],
     unlogged_frames: list[int],
     write_status: dict | None,
+    lightroom_marked: list[str] | None = None,
 ) -> Path | None:
     env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)), autoescape=True)
     template = env.get_template("roll.html.j2")
@@ -988,6 +1074,8 @@ def render_review_html(
         generated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         rows=rows,
         write_status=write_status,
+        lightroom_marked=lightroom_marked or [],
+        lightroom_message=IN_LIGHTROOM_MESSAGE,
         record_state=record_state,
         fingerprint=records_fingerprint(records),
     )
@@ -1055,7 +1143,7 @@ def write_review(out_path: Path, html: str, new_state: str) -> Path | None:
 
 
 # ---------------------------------------------------------------------------
-# Export archive — the phone is not a backup
+# Export archive (§4.3) — the phone is not a backup
 # ---------------------------------------------------------------------------
 
 def _sha256(path: Path) -> str:
@@ -1100,7 +1188,7 @@ def archive_export(export_path: Path, scan_folder: Path, roll_number: str | None
 
 
 # ---------------------------------------------------------------------------
-# Writing — the argfile, the idempotency guard, and verification.
+# Writing (§10, §11) — the argfile, the idempotency guard, and verification.
 # XMP-dc:Title is never added to a tag set anywhere below.
 # ---------------------------------------------------------------------------
 
@@ -1118,7 +1206,7 @@ def build_frame_tags(
     record: FrameRecord, camera: dict, identity: dict, keywords: list[str],
     where_root: str = "~WHERE",
 ) -> dict[str, object]:
-    """Every tag of the tag contract is included on every run — as an empty string
+    """Every tag in the §8 contract is included on every run — as an empty string
     when the source field is absent — so a field cleared in a re-export clears the
     tag on the file too. XMP-dc:Title is never added, under any circumstance."""
     if record.gps is not None:
@@ -1153,11 +1241,17 @@ def build_frame_tags(
         "IPTC:Caption-Abstract": caption,
         "XMP-dc:Description": caption,
         "XMP-dc:Subject": frame_keywords(record, keywords),
-        "XMP-lr:HierarchicalSubject": where_hierarchy(record, where_root),
+        "XMP-lr:HierarchicalSubject": frame_hierarchy(record, keywords, where_root),
+        # Lightroom prefers IPTC keywords and its own flat copy when they disagree with
+        # XMP, so a stale list there hides new keywords: mirror one, clear the other.
+        "IPTC:Keywords": frame_keywords(record, keywords),
+        "XMP-lr:WeightedFlatSubject": "",
         "EXIF:Artist": identity.get("artist") or "",
         "XMP-dc:Creator": identity.get("artist") or "",
         "EXIF:Copyright": identity.get("copyright") or "",
         "XMP-dc:Rights": identity.get("copyright") or "",
+        # Lightroom's "Copyright Status"; Marked=True shows as "Copyrighted".
+        "XMP-xmpRights:Marked": "True" if identity.get("copyright") else "",
     }
 
 
@@ -1241,6 +1335,7 @@ _VERIFY_READ_ARGS = [
     "-XMP-lr:HierarchicalSubject",
     "-Artist", "-XMP-dc:Creator", "-Copyright", "-XMP-dc:Rights",
     "-XMP-dc:Title",
+    "-IPTC:Keywords", "-XMP-xmpRights:Marked", "-XMP-lr:WeightedFlatSubject",
 ]
 
 
@@ -1304,17 +1399,19 @@ def verify_frame_tags(
     if isinstance(got_subject, str):
         got_subject = [got_subject]
     if expected_subject:
-        if got_subject is None or list(got_subject) != list(expected_subject):
+        if got_subject is None or not set(expected_subject) <= set(got_subject):
             mismatches.append(f"Subject: expected {expected_subject!r}, got {got_subject!r}")
-    elif got_subject not in (None, []):
-        mismatches.append(f"Subject: expected cleared (absent), got {got_subject!r}")
 
     expected_h = where_hierarchy(record, where_root)
     got_h = actual.get("HierarchicalSubject")
     if isinstance(got_h, str):
         got_h = [got_h]
-    if list(got_h or []) != expected_h:
+    got_where = [h for h in got_h or [] if h.startswith(f"{where_root}|")]
+    if got_where != expected_h:
         mismatches.append(f"HierarchicalSubject: expected {expected_h!r}, got {got_h!r}")
+    missing_paths = [k for k in keyword_paths(keywords) if k not in (got_h or [])]
+    if missing_paths:
+        mismatches.append(f"HierarchicalSubject: expected to contain {missing_paths!r}, got {got_h!r}")
 
     if identity.get("artist"):
         check_str("Artist", identity["artist"])
@@ -1328,6 +1425,26 @@ def verify_frame_tags(
     else:
         check_absent("Copyright")
         check_absent("Rights")
+
+    # Marked: Lightroom's "Copyrighted" status, set exactly when a copyright is configured.
+    marked = actual.get("Marked")
+    is_marked = str(marked).lower() == "true"
+    if identity.get("copyright"):
+        if not is_marked:
+            mismatches.append(f"Marked: expected True, got {marked!r}")
+    elif marked not in (None, ""):
+        mismatches.append(f"Marked: expected absent, got {marked!r}")
+
+    # IPTC:Keywords mirrors the XMP keywords; Lightroom prefers a stale copy of either.
+    got_iptc = actual.get("Keywords")
+    if isinstance(got_iptc, str):
+        got_iptc = [got_iptc]
+    if expected_subject and (got_iptc is None or not set(expected_subject) <= set(got_iptc)):
+        mismatches.append(f"IPTC Keywords: expected to contain {expected_subject!r}, got {got_iptc!r}")
+
+    if actual.get("WeightedFlatSubject") not in (None, "", []):
+        mismatches.append(
+            f"WeightedFlatSubject: expected absent, got {actual['WeightedFlatSubject']!r}")
 
     if "Title" in actual:
         mismatches.append(f"Title: must never be written, but found {actual['Title']!r}")
@@ -1388,6 +1505,113 @@ class WriteResult:
     exiftool_error: str | None
 
 
+def read_existing_keywords(paths: list[Path]) -> dict[str, dict[str, list[str]]]:
+    """Keywords already in the files (Lightroom may have added its own, and its
+    hierarchy such as ~FILM|~Filmstock|...); a forced re-stamp must keep them."""
+    proc = subprocess.run(
+        ["exiftool", "-charset", "iptc=UTF8", "-json", "-XMP-dc:Subject",
+         "-XMP-lr:HierarchicalSubject", "-IPTC:Keywords", *[str(p) for p in paths]],
+        capture_output=True, text=True, check=True,
+    )
+    def as_list(v: object) -> list[str]:
+        return [] if v is None else ([str(v)] if not isinstance(v, list) else [str(x) for x in v])
+    return {
+        Path(r["SourceFile"]).name: {
+            "Subject": as_list(r.get("Subject")),
+            "HierarchicalSubject": as_list(r.get("HierarchicalSubject")),
+            "Keywords": as_list(r.get("Keywords")),
+        }
+        for r in json.loads(proc.stdout)
+    }
+
+
+def merge_keyword_tags(
+    tags: dict[str, object], existing: dict[str, list[str]], where_root: str
+) -> dict[str, object]:
+    """Existing keywords stay; filmstamp's are added if missing. Only ~WHERE hierarchy
+    entries are replaced (they are ours); every other hierarchy entry is Lightroom's."""
+    merged = dict(tags)
+    subject = list(existing["Subject"]) + [
+        k for k in existing["Keywords"] if k not in existing["Subject"]
+    ]
+    subject += [k for k in tags["XMP-dc:Subject"] if k not in subject]
+    merged["XMP-dc:Subject"] = subject
+    merged["IPTC:Keywords"] = list(subject)
+    kept = [h for h in existing["HierarchicalSubject"] if not h.startswith(f"{where_root}|")]
+    merged["XMP-lr:HierarchicalSubject"] = kept + [
+        h for h in tags["XMP-lr:HierarchicalSubject"] if h not in kept
+    ]
+    return merged
+
+
+def resolve_filter(name: str, profile: dict) -> str:
+    """--filter / [roll_defaults] filter: only a name from [filters], spelled exactly as in
+    the Lightroom catalog. Empty means no filter. Anything else is a hard stop, never a guess."""
+    if not name:
+        return ""
+    allowed = sorted(f["name"] for f in profile.get("filters", {}).values() if f.get("name"))
+    if name not in allowed:
+        raise FilmstampError(
+            f"Unknown filter {name!r}. Allowed (spelled as in the Lightroom catalog): "
+            f"{', '.join(repr(a) for a in allowed) or 'none — add a [filters] table to the profile'}."
+        )
+    return name
+
+
+def keyword_vocabulary(profile: dict, keywords: list[str]) -> set[str]:
+    """Every plain keyword filmstamp could have written: this run's keywords, every stock,
+    camera keyword, film format and extra keyword in the profile, the [where] names (known
+    places, renames in both spellings, countries), the roll-default filter, and the retired
+    names. Anything else in a file was put there by something else."""
+    vocab = set(keywords)
+    vocab.update(keyword_leaf(k) for k in keywords)
+    for kind in KEYWORD_PARENT_KINDS:
+        vocab.update(level for level in keyword_parent(profile, kind).split("|") if level)
+    vocab.update(s["name"] for s in profile.get("film_stocks", {}).values() if s.get("name"))
+    for cam in profile.get("cameras", {}).values():
+        vocab.update(v for v in (cam.get("keyword"), cam.get("model"), cam.get("film_format")) if v)
+    kw_cfg = profile.get("keywords", {})
+    vocab.update(kw_cfg.get("extra", []))
+    vocab.update(kw_cfg.get("retired", []))
+    where = profile.get("where", {})
+    vocab.update(where.get("known", []))
+    vocab.update(where.get("countries", {}).values())
+    for old, new in where.get("rename", {}).items():
+        vocab.update((old, new))
+    vocab.update(f["name"] for f in profile.get("filters", {}).values() if f.get("name"))
+    if profile.get("roll_defaults", {}).get("filter"):
+        vocab.add(profile["roll_defaults"]["filter"])
+    return vocab
+
+
+def clean_keyword_tags(
+    tags: dict[str, object], existing: dict[str, list[str]], vocab: set[str], where_root: str
+) -> tuple[dict[str, object], list[str]]:
+    """Pre-import --force: filmstamp's keywords replace whatever filmstamp wrote before
+    (retired stock names, an old place name after a rename). Returns (tags, unknown):
+    `unknown` are keywords in the file that filmstamp could not have written — the caller
+    must refuse rather than delete them."""
+    hier_places = {
+        h.split("|")[-1] for h in existing["HierarchicalSubject"] if h.startswith(f"{where_root}|")
+    }
+    owned = vocab | hier_places
+    unknown: list[str] = []
+    for k in [*existing["Subject"], *existing["Keywords"]]:
+        if k not in owned and k not in unknown:
+            unknown.append(k)
+    for h in existing["HierarchicalSubject"]:
+        if h.startswith(f"{where_root}|"):
+            continue
+        for part in h.split("|"):
+            if part not in owned and part not in unknown:
+                unknown.append(part)
+    cleaned = dict(tags)
+    cleaned["XMP-dc:Subject"] = list(tags["XMP-dc:Subject"])
+    cleaned["IPTC:Keywords"] = list(tags["XMP-dc:Subject"])
+    cleaned["XMP-lr:HierarchicalSubject"] = list(tags["XMP-lr:HierarchicalSubject"])
+    return cleaned, unknown
+
+
 def perform_write(
     records: list[FrameRecord], camera: dict, profile: dict, keywords: list[str], force: bool
 ) -> WriteResult:
@@ -1416,13 +1640,36 @@ def perform_write(
             skipped_existing=skipped, exiftool_error=None,
         )
 
-    frame_tags = {r.frame_number: build_frame_tags(r, camera, identity, keywords, where_root) for _, r in to_write}
+    existing = read_existing_keywords([path for path, _ in to_write])
+    empty = {"Subject": [], "HierarchicalSubject": [], "Keywords": []}
+    vocab = keyword_vocabulary(profile, keywords)
+    path_tags = {}
+    foreign: dict[str, list[str]] = {}
+    for path, r in to_write:
+        tags = build_frame_tags(r, camera, identity, keywords, where_root)
+        have = existing.get(path.name, empty)
+        if force:
+            # Pre-import re-stamp (the Lightroom guard has already passed): rewrite
+            # filmstamp's keywords cleanly, but never delete one it could not have written.
+            path_tags[path], unknown = clean_keyword_tags(tags, have, vocab, where_root)
+            if unknown:
+                foreign[path.name] = unknown
+        else:
+            path_tags[path] = merge_keyword_tags(tags, have, where_root)
+    if foreign:
+        lines = [f"  {name}: {', '.join(repr(k) for k in kws)}" for name, kws in sorted(foreign.items())[:10]]
+        raise FilmstampError(
+            "Nothing written: these files hold keyword(s) filmstamp could not have written. "
+            "Remove them from the file, or add the name to [keywords] extra (kept) or retired "
+            "(removed) in the profile:\n" + "\n".join(lines)
+            + (f"\n  ... and {len(foreign) - 10} more file(s)" if len(foreign) > 10 else "")
+        )
 
     with tempfile.TemporaryDirectory(prefix="filmstamp-write-") as tmp:
         tmp_path = Path(tmp)
         argfile = tmp_path / "args.txt"
         write_argfile(
-            argfile, [(path, frame_tags[r.frame_number]) for path, r in to_write], tmp_path
+            argfile, [(path, path_tags[path]) for path, r in to_write], tmp_path
         )
         # -overwrite_original_in_place: edit each scan where it is, leave no *_original backup.
         proc = subprocess.run(
@@ -1468,7 +1715,7 @@ def perform_write(
 
 
 # ---------------------------------------------------------------------------
-# Contact sheet — reads only; the one file it creates is R##.pdf.
+# Contact sheet (phase 2, Part B) — reads only; the one file it creates is R##.pdf.
 # The PDF is written with the standard library: JPEG thumbnails from sips are embedded
 # as DCT streams and the text uses PDF's built-in Helvetica, so no dependency is added.
 # ---------------------------------------------------------------------------
@@ -1479,7 +1726,7 @@ SHEET_EXTENSIONS = (".tif", ".tiff", ".jpg", ".jpeg")
 STRIPS_PER_PAGE = 8  # a 23-frame roll is eight strips and must fit one page
 NORMAL_ROWS = 5  # up to this many strips the cells keep their usual size; more shrink to fit
 
-# Frames the lab cuts per strip, by film format.
+# Frames the lab cuts per strip, by film format (§B.5).
 FRAMES_PER_STRIP = {"6x4.5": 3, "6x6": 3, "6x7": 2, "6x9": 2}
 
 TIER_POSITIVE, TIER_JPG, TIER_TIF = 0, 1, 2
@@ -1512,9 +1759,8 @@ def sheet_strips(frame_count: int, per_strip: int) -> list[int]:
 def sheet_pages(strips: list[int]) -> list[list[list[int | None]]]:
     """pages -> rows -> cells; a cell is a frame number or None where a strip is short.
     A page holds up to five strips, one strip per row; a roll of more strips is laid out as
-    one reading-order grid of up to eight rows, and only a huge roll continues on the next
-    page. Up to five strips the cell size is the same for every roll, so sheets look alike
-    in the binder."""
+    one reading-order grid of up to eight rows, and only a huge roll continues on the next page. Up to five strips the cell size is the
+    same for every roll, so sheets look alike in the binder."""
     if len(strips) > NORMAL_ROWS:
         # A long roll would shrink every thumbnail to fit eight narrow-strip rows on a wide
         # page, wasting the width. Lay the frames out as one reading-order grid instead,
@@ -1594,7 +1840,7 @@ def _most_common(values: list[str]) -> str | None:
 def build_sheet_title(
     camera: str, roll_id: str, stock: str | None, date_text: str, lab: str | None
 ) -> str:
-    """The cookbook's five fields in a fixed order. A missing lab number prints
+    """The cookbook's five fields in a fixed order (§B.3). A missing lab number prints
     'Lab —', never a placeholder."""
     return " · ".join([camera, roll_id, stock or "—", date_text, f"Lab {lab or '—'}"])
 
@@ -1825,7 +2071,7 @@ def render_contact_sheet(
 
 def find_roll_export(folder: Path, folder_roll: str, profile: dict) -> Path | None:
     """The afilm export for a roll that was never stamped: the archived copy beside the
-    scans first, then the landing zone. None when there is not exactly one."""
+    scans first (§4.3), then the landing zone. None when there is not exactly one."""
     archived = sorted(folder.glob(f"R{folder_roll}.afilm*.zip"))
     if archived:
         return archived[-1]
@@ -1926,7 +2172,7 @@ def run_sheet(args: argparse.Namespace) -> int:
     taken = sorted(m["DateTimeOriginal"] for m in meta.values() if m.get("DateTimeOriginal"))
     year = taken[0][:4] if taken else None
 
-    # Stamped files are the primary source. For a roll that was never stamped, the
+    # Stamped files are the primary source (§B.3a). For a roll that was never stamped, the
     # afilm export supplies whatever the files lack: camera, film stock, year.
     filled: list[str] = []
     if camera is None or stock is None or year is None or args.export:
@@ -2009,6 +2255,196 @@ def run_sheet(args: argparse.Namespace) -> int:
     print(f"Wrote {out_path}")
     if args.open_pdf:
         open_in_viewer(out_path)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Positives — moves converted files from subfolders into the roll folder.
+# SmartConvert exports its TIFFs into a subfolder of the export folder, and other
+# converters or a dust remover may write their own. The roll folder keeps one
+# "<master name>-positive.tif" per frame beside the master scan, which is what
+# stamping, the contact sheet and the catalog import expect.
+# ---------------------------------------------------------------------------
+
+# Subfolders never searched for positives: old JPG exports, and SmartConvert's hot
+# folder, which moves the source files it imported into "RAW".
+POSITIVE_SKIP_FOLDERS = {"export", "raw"}
+POSITIVE_SUFFIX = "-positive"
+
+
+@dataclass
+class PositiveMove:
+    frame: int
+    source: Path
+    target: Path
+    older: list[Path]
+    replaces: bool = False
+
+
+@dataclass
+class PositivePlan:
+    moves: list[PositiveMove]
+    skipped: list[str]
+    problems: list[str]
+
+
+def _positive_candidates(folder: Path) -> list[Path]:
+    found = []
+    for p in sorted(folder.rglob("*")):
+        rel = p.relative_to(folder)
+        if len(rel.parts) < 2 or not p.is_file():
+            continue  # files in the roll folder itself are masters or positives already
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        if rel.parts[0].casefold() in POSITIVE_SKIP_FOLDERS:
+            continue
+        if p.suffix.lower() in DEFAULT_EXTENSIONS:
+            found.append(p)
+    return found
+
+
+def plan_positives(folder: Path, folder_roll: str, force: bool = False) -> PositivePlan:
+    """Which subfolder file becomes which frame's -positive.tif. Per frame the newest
+    file wins: a dust-cleaned file is written after the conversion it was made from."""
+    masters: dict[int, Path] = {}
+    existing: dict[int, Path] = {}
+    problems: list[str] = []
+    for p in sorted(folder.iterdir()):
+        if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in DEFAULT_EXTENSIONS:
+            continue
+        try:
+            roll, frame = parse_frame_ref(p.name)
+        except FilmstampError:
+            continue
+        if roll != folder_roll:
+            continue
+        if p.stem.lower().endswith(POSITIVE_SUFFIX):
+            existing[frame] = p
+        elif frame in masters:
+            problems.append(f"Frame {frame} has two master scans: {masters[frame].name}, {p.name}.")
+        else:
+            masters[frame] = p
+
+    by_frame: dict[int, list[Path]] = {}
+    for p in _positive_candidates(folder):
+        rel = p.relative_to(folder)
+        try:
+            roll, frame = parse_frame_ref(p.name)
+        except FilmstampError:
+            problems.append(f"{rel}: no 'R<roll> <frame>' in the name.")
+            continue
+        if roll != folder_roll:
+            problems.append(f"{rel}: the name says R{roll}, but this folder is R{folder_roll}.")
+            continue
+        by_frame.setdefault(frame, []).append(p)
+
+    moves: list[PositiveMove] = []
+    skipped: list[str] = []
+    for frame in sorted(by_frame):
+        files = sorted(by_frame[frame], key=lambda p: p.stat().st_mtime, reverse=True)
+        newest = files[0]
+        if len(files) > 1 and files[1].stat().st_mtime == newest.stat().st_mtime:
+            names = [str(p.relative_to(folder)) for p in files]
+            problems.append(f"Frame {frame}: no single newest file among {names}.")
+            continue
+        master = masters.get(frame)
+        if master is None:
+            problems.append(f"Frame {frame}: {newest.relative_to(folder)} has no master scan in the roll folder.")
+            continue
+        if is_cloud_placeholder(newest):
+            problems.append(f"Frame {frame}: {newest.relative_to(folder)} is a cloud placeholder, not downloaded yet.")
+            continue
+        target = folder / f"{master.stem}{POSITIVE_SUFFIX}.tif"
+        replaces = frame in existing
+        if replaces and not force:
+            skipped.append(f"Frame {frame}: {existing[frame].name} already exists; "
+                           f"{newest.relative_to(folder)} left where it is (--force replaces it).")
+            continue
+        if replaces:
+            target = existing[frame]
+        moves.append(PositiveMove(frame, newest, target, files[1:], replaces))
+    return PositivePlan(moves, skipped, problems)
+
+
+def apply_positives(folder: Path, plan: PositivePlan) -> list[str]:
+    """Moves each chosen file into the roll folder. A replaced positive goes back to
+    the subfolder its replacement came from, so nothing is deleted."""
+    done = []
+    for m in plan.moves:
+        if m.replaces:
+            parked = m.source.with_name(f"{m.target.stem}.replaced{m.target.suffix}")
+            if parked.exists():
+                raise FilmstampError(f"Frame {m.frame}: {parked.relative_to(folder)} already exists.")
+            m.target.rename(parked)
+        m.source.rename(m.target)
+        done.append(f"Moved {m.source.relative_to(folder)} -> {m.target.name}")
+    for sub in sorted({m.source.parent for m in plan.moves}, key=lambda p: len(p.parts), reverse=True):
+        while sub != folder and sub.is_dir() and not any(sub.iterdir()):
+            sub.rmdir()
+            sub = sub.parent
+    return done
+
+
+def parse_positives_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="filmstamp positives",
+        description="Move converted files from subfolders into the roll folder as "
+                    "'<master name>-positive.tif'. Dry run unless --write.",
+    )
+    parser.add_argument(
+        "folder", type=Path,
+        help="roll shorthand like 'R56' (found under safety_root), or a roll folder path",
+    )
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    parser.add_argument("--write", action="store_true", help="move the files")
+    parser.add_argument("--force", action="store_true",
+                        help="replace an existing -positive.tif (it is kept in the subfolder)")
+    return parser.parse_args(argv)
+
+
+def run_positives(args: argparse.Namespace) -> int:
+    profile = load_profile(args.profile)
+    safety_root_raw = profile.get("safety_root")
+    if not safety_root_raw:
+        raise FilmstampError("Profile is missing required top-level 'safety_root'.")
+    safety_root = Path(safety_root_raw).expanduser()
+    folder = args.folder
+    if ROLL_SHORTHAND_RE.match(str(folder)) and not folder.exists():
+        folder = resolve_scan_folder_shorthand(str(folder).upper(), safety_root)
+    validate_scan_path(folder, safety_root)
+    if not folder.is_dir():
+        raise FilmstampError(f"Not a folder: {folder}")
+    match = SHEET_FOLDER_RE.match(folder.resolve().name)
+    if not match:
+        raise FilmstampError(
+            f"Folder name {folder.resolve().name!r} does not look like 'R<roll>' or 'R<roll>-<lab number>'."
+        )
+    folder_roll = str(int(match.group(1)))
+
+    plan = plan_positives(folder, folder_roll, force=args.force)
+    for m in plan.moves:
+        print(f"Frame {m.frame}: {m.source.relative_to(folder)} -> {m.target.name}"
+              + (" (replaces the existing one)" if m.replaces else ""))
+        for old in m.older:
+            print(f"NOTE: frame {m.frame}: older {old.relative_to(folder)} is left where it is.")
+    for line in plan.skipped:
+        print(f"Skipped {line}")
+    for line in plan.problems:
+        print(f"WARNING: {line}", file=sys.stderr)
+    if not plan.moves and not plan.problems:
+        if plan.skipped:
+            print(f"Nothing to move: {len(plan.skipped)} frame(s) already have a -positive.tif.")
+        else:
+            print(f"No positives in subfolders of {folder.name}; nothing to move.")
+        return 0
+    if plan.problems:
+        raise FilmstampError(f"{len(plan.problems)} problem(s) above; nothing was moved.")
+    if not args.write:
+        print(f"Dry run: nothing moved. Add --write to move {len(plan.moves)} file(s).")
+        return 0
+    for line in apply_positives(folder, plan):
+        print(line)
+    print(f"Moved {len(plan.moves)} file(s) into {folder.name}.")
     return 0
 
 
@@ -2106,7 +2542,9 @@ def run(args: argparse.Namespace) -> int:
         roll_number = parse_roll_number(roll_name)
 
         roll_defaults = profile.get("roll_defaults", {})
-        filter_name = args.filter_name if args.filter_name is not None else roll_defaults.get("filter", "")
+        filter_name = resolve_filter(
+            args.filter_name if args.filter_name is not None else roll_defaults.get("filter", ""), profile
+        )
         developed_at = args.developed_at if args.developed_at is not None else roll_defaults.get("developed_at", "")
 
         lens_choices = parse_lens_specs(
@@ -2126,10 +2564,21 @@ def run(args: argparse.Namespace) -> int:
 
         print_reconciliation_table(roll, roll_number, camera, records, warnings)
 
+        lightroom_marked, lr_placeholders = find_lightroom_files(args.scan_folder)
+        if lightroom_marked:
+            print("!" * 78)
+            print(f"REFUSED: {lightroom_notice(lightroom_marked)}")
+            print("!" * 78)
+        elif lr_placeholders:
+            print(f"Note: {len(lr_placeholders)} cloud placeholder(s) could not be checked for "
+                  "Lightroom XMP without downloading them.")
+
         # The write (if any) happens before the review is rendered — the review page
         # is the archival record and must report what actually landed on disk, never
         # a dry-run guess made before the write ran.
         if args.write:
+            if lightroom_marked:
+                raise FilmstampError(f"Nothing written: {lightroom_notice(lightroom_marked)}")
             unpicked = sorted(r.frame_number for r in records if "LENS-FALLBACK" in r.flags)
             if unpicked:
                 raise FilmstampError(
@@ -2166,6 +2615,7 @@ def run(args: argparse.Namespace) -> int:
                 unscanned_frames=unscanned_frames,
                 unlogged_frames=unlogged_frames,
                 write_status=build_write_status(write_result),
+                lightroom_marked=[p.name for p in lightroom_marked],
             )
             if out_path is not None:
                 print(f"\nWrote {out_path}")
@@ -2223,7 +2673,7 @@ def run(args: argparse.Namespace) -> int:
                 f"{len(write_result.skipped_existing)} already stamped, skipped."
             )
 
-            # Only after a fully verified write, and only from a real export zip.
+            # §4.3: only after a fully verified write, and only from a real export zip.
             if args.export.suffix.lower() == ".zip":
                 try:
                     archive_path, status = archive_export(args.export, args.scan_folder, roll_number)
@@ -2248,7 +2698,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Back-catalogue audit — READ ONLY.
+# Back-catalogue audit (phase 2 doc, Part C) — READ ONLY.
 # Compares what the files already carry with what the afilm export says should be there.
 # Nothing here writes to a file; the only subprocess is `exiftool` in read mode.
 # ---------------------------------------------------------------------------
@@ -2275,7 +2725,7 @@ def audit_statuses(
 ) -> dict[str, str]:
     """Per tag group: ok / absent / differs / partial / n/a. 'differs' is only ever
     reported — a value in the file may have been corrected on purpose in Lightroom, so
-    the file wins."""
+    the file wins (Part C.6)."""
 
     def present(*names: str) -> bool:
         return any(actual.get(n) not in (None, "", []) for n in names)
@@ -2335,7 +2785,7 @@ def audit_statuses(
     if not keywords:
         s["keywords"] = "n/a"
     else:
-        have = [k for k in keywords if k in got]
+        have = [k for k in keywords if keyword_leaf(k) in got]
         s["keywords"] = "ok" if len(have) == len(keywords) else ("partial" if have else "absent")
     if not (identity.get("artist") or identity.get("copyright")):
         s["identity"] = "n/a"
@@ -2532,7 +2982,296 @@ def validate_profile(profile: dict) -> list[str]:
     for key, stock in profile.get("film_stocks", {}).items():
         if not stock.get("name"):
             problems.append(f"[film_stocks.{key!r}] has no name.")
+    parents = profile.get("keywords", {}).get("parents", {})
+    if not isinstance(parents, dict):
+        problems.append("[keywords.parents] must be a table.")
+    else:
+        for kind, parent in parents.items():
+            if kind not in KEYWORD_PARENT_KINDS:
+                problems.append(
+                    f"[keywords.parents] {kind!r} is not one of {', '.join(KEYWORD_PARENT_KINDS)}."
+                )
+            elif not isinstance(parent, str):
+                problems.append(f"[keywords.parents] {kind} must be text.")
     return problems
+
+
+# ---------------------------------------------------------------------------
+# Back-catalogue fill (phase 2 doc, Part C.2-C.4, C.6) — the ONE command that writes to
+# files Lightroom owns. Additive only: it writes a tag only where the file has none,
+# adds keywords but never removes one, never clears anything, and rejects --force.
+# Dry run by default; --write is explicit. Whatever it writes is re-read and checked
+# against a snapshot taken before, so "never overwrites, never clears" is proven per file.
+# ---------------------------------------------------------------------------
+
+FILL_BEFORE = """\
+Before filling, in Lightroom and on this Mac:
+  1. Back up the Lightroom catalog, and pause Synology Drive.
+  2. Lightroom: select the roll -> Metadata -> Save Metadata to Files (Cmd+S). This pushes
+     catalog-only data (titles, captions, keywords, ratings) into the files, so the files
+     become a superset of the catalog. Without it, step 4 would destroy that data."""
+
+FILL_AFTER = """\
+After filling:
+  4. Lightroom: select the roll -> Metadata -> Read Metadata from Files (or click the
+     metadata badge and choose "Import Settings from Disk"; they are the same operation).
+     Safe now, because step 1 put everything the catalog had into the files and fill only added."""
+
+_FILL_LIST_TAGS = ("XMP-dc:Subject", "IPTC:Keywords", "XMP-lr:HierarchicalSubject")
+_FILL_LENS_TAGS = {"EXIF:LensMake", "EXIF:LensModel", "XMP-aux:Lens", "EXIF:LensSerialNumber", "EXIF:FocalLength"}
+_FILL_GPS_TAGS = {"EXIF:GPSLatitude", "EXIF:GPSLatitudeRef", "EXIF:GPSLongitude", "EXIF:GPSLongitudeRef"}
+
+
+def _as_list(v: object) -> list[str]:
+    return [] if v in (None, "") else ([str(x) for x in v] if isinstance(v, list) else [str(v)])
+
+
+def fill_plan(
+    record: FrameRecord, camera: dict, identity: dict, keywords: list[str], where_root: str,
+    actual: dict, retired: list[str],
+) -> tuple[dict[str, object], list[str]]:
+    """(tags to add, notes) for one file. Only what the file lacks; empty values (which
+    would clear) and the WeightedFlatSubject clear are never part of a fill."""
+    tags = build_frame_tags(record, camera, identity, keywords, where_root)
+
+    def has(name: str) -> bool:
+        return actual.get(name) not in (None, "", [])
+
+    gps_present = has("GPSLatitude") or has("GPSLongitude")
+    add: dict[str, object] = {}
+    notes: list[str] = []
+    for tag, value in tags.items():
+        if tag in _FILL_LIST_TAGS or value in ("", []) or tag == "XMP-lr:WeightedFlatSubject":
+            continue
+        if "LENS-FALLBACK" in record.flags and tag in _FILL_LENS_TAGS:
+            continue  # the lens is a guess for this frame: never written
+        if tag in _FILL_GPS_TAGS:
+            if gps_present:
+                continue
+        elif has(tag.split(":")[-1]):
+            continue
+        add[tag] = value
+    if "LENS-FALLBACK" in record.flags:
+        notes.append("no lens recorded for this frame; lens tags not written")
+    have_subject = _as_list(actual.get("Subject"))
+    have_iptc = _as_list(actual.get("Keywords"))
+    missing = [k for k in tags["XMP-dc:Subject"] if k not in have_subject]
+    if missing:
+        add["XMP-dc:Subject"] = missing
+    missing_iptc = [k for k in tags["IPTC:Keywords"] if k not in have_iptc]
+    if missing_iptc:
+        add["IPTC:Keywords"] = missing_iptc
+    have_h = _as_list(actual.get("HierarchicalSubject"))
+    has_place = any(h.startswith(f"{where_root}|") for h in have_h)
+    missing_h = [
+        h for h in tags["XMP-lr:HierarchicalSubject"]
+        if h not in have_h and not (has_place and h.startswith(f"{where_root}|"))
+    ]
+    if missing_h:
+        add["XMP-lr:HierarchicalSubject"] = missing_h
+    for name in retired:
+        if name in have_subject:
+            notes.append(f"retired keyword {name!r} is in the file; remove it in Lightroom (fill never removes)")
+    return add, notes
+
+
+def write_fill_argfile(path: Path, items: list[tuple[Path, dict[str, object]]], values_dir: Path) -> None:
+    """Scalars are written with `-wm cg` (create only: an existing tag is never overwritten,
+    even if the file changed since it was read); list tags are appended with `+<=`.
+    Nothing is ever cleared."""
+    lines: list[str] = []
+    n = 0
+
+    def value_file(value: object) -> Path:
+        nonlocal n
+        n += 1
+        vpath = values_dir / f"value-{n}.txt"
+        vpath.write_text(str(value), encoding="utf-8")
+        return vpath
+
+    for scan_path, add in items:
+        scalars = {t: v for t, v in add.items() if not isinstance(v, list)}
+        lists = {t: v for t, v in add.items() if isinstance(v, list)}
+        if scalars:
+            lines += ["-wm", "cg"]
+            lines += [f"-{t}<={value_file(v)}" for t, v in scalars.items()]
+            lines += [str(scan_path), "-execute"]
+        if lists:
+            for t, vs in lists.items():
+                lines += [f"-{t}+<={value_file(v)}" for v in vs]
+            lines += [str(scan_path), "-execute"]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def verify_fill(add: dict[str, object], before: dict, after: dict) -> list[str]:
+    """Nothing the file had may be changed or lost; everything added must be there."""
+    problems: list[str] = []
+    list_keys = {"Subject", "Keywords", "HierarchicalSubject"}
+    for k, v in before.items():
+        if k == "SourceFile" or v in (None, "", []):
+            continue
+        a = after.get(k)
+        if k in list_keys:
+            lost = set(_as_list(v)) - set(_as_list(a))
+            if lost:
+                problems.append(f"{k}: lost {sorted(lost)}")
+        elif str(a) != str(v):
+            problems.append(f"{k}: changed from {v!r} to {a!r}")
+    for tag, value in add.items():
+        name = tag.split(":")[-1]
+        got = after.get(name)
+        if isinstance(value, list):
+            missing = set(value) - set(_as_list(got))
+            if missing:
+                problems.append(f"{name}: not added {sorted(missing)}")
+        elif got in (None, ""):
+            problems.append(f"{name}: not added")
+    return problems
+
+
+def run_fill(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="filmstamp fill",
+        description="Add the stamped tags a finished roll's files lack. Additive only: never overwrites, "
+        "never clears, only adds keywords. Dry run unless --write.",
+    )
+    parser.add_argument("roll", help="roll shorthand like 'R49', or the afilm export (.zip / data.json)")
+    parser.add_argument("folder", type=Path, nargs="?", default=None)
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    parser.add_argument("--write", action="store_true", help="really add the missing tags (default: report only)")
+    parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.force:
+        raise FilmstampError(
+            "--force is rejected in fill mode: fill never overwrites or clears. "
+            "Corrections to values already in the files are made in Lightroom."
+        )
+
+    profile = load_profile(args.profile)
+    safety_root_raw = profile.get("safety_root")
+    if not safety_root_raw:
+        raise FilmstampError("Profile is missing required top-level 'safety_root'.")
+    safety_root = Path(safety_root_raw).expanduser()
+    export_arg = str(args.roll)
+    export_path, folder = Path(export_arg), args.folder
+    if ROLL_SHORTHAND_RE.match(export_arg):
+        shorthand = export_arg.upper()
+        downloads = profile.get("downloads_dir")
+        if not downloads:
+            raise FilmstampError("Profile is missing required top-level 'downloads_dir'.")
+        export_path = resolve_export_shorthand(shorthand, Path(downloads).expanduser())
+        if folder is None:
+            folder = resolve_scan_folder_shorthand(shorthand, safety_root)
+    elif folder is None:
+        raise FilmstampError("A folder is required unless the first argument is a roll shorthand like 'R49'.")
+    validate_scan_path(folder, safety_root)
+    folder_match = SHEET_FOLDER_RE.match(folder.resolve().name)
+    if not folder_match:
+        raise FilmstampError(f"Folder name {folder.resolve().name!r} does not look like 'R<roll>-<lab number>'.")
+    folder_roll = str(int(folder_match.group(1)))
+
+    roll, _, tmpdir = load_export(export_path)
+    try:
+        roll_name = _require(roll, "name", "on the roll")
+        export_roll = parse_roll_number(roll_name)
+        if export_roll is None or str(int(export_roll)) != folder_roll:
+            raise FilmstampError(
+                f"{export_path.name} is the export for {roll_name!r}, but this folder is R{folder_roll}. "
+                "Refusing to compare different rolls."
+            )
+        _, camera = resolve_camera(_require(roll, "cameraName", "on the roll"), profile)
+        stock, _ = resolve_film_stock(roll_name, profile)
+        roll_defaults = profile.get("roll_defaults", {})
+        filter_name = resolve_filter(roll_defaults.get("filter", ""), profile)
+        keywords = build_keywords(profile, camera, stock, filter_name)
+        identity = profile.get("identity", {})
+        where_root = profile.get("where", {}).get("root", "~WHERE")
+        retired = profile.get("keywords", {}).get("retired", [])
+
+        by_frame: dict[int, list[Path]] = {}
+        for p in sorted(folder.iterdir()):
+            if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in SHEET_EXTENSIONS:
+                continue
+            file_roll, frame = parse_frame_ref(p.name)
+            if file_roll == folder_roll:
+                by_frame.setdefault(frame, []).append(p)
+        all_files = [p for paths in by_frame.values() for p in paths]
+        if not all_files:
+            raise FilmstampError(f"No image files for R{folder_roll} found in {folder}.")
+        placeholders = sorted(p.name for p in all_files if is_cloud_placeholder(p))
+        if placeholders:
+            raise FilmstampError(
+                "These file(s) are Synology Drive cloud placeholders, not downloaded yet; materialize "
+                "them and re-run:\n  " + "\n  ".join(placeholders)
+            )
+        frame_numbers = {int(k) for k in roll.get("frames", {})}
+        logged = {n: p for n, p in by_frame.items() if n in frame_numbers}
+        records, _, _ = build_frame_records(roll, profile, camera, logged, None, None)
+        lookup_notices = lookup_where(records, profile)
+        before = read_tags_for_verification(all_files)
+    finally:
+        if tmpdir is not None:
+            tmpdir.cleanup()
+
+    # C.2 step-1 evidence: Save Metadata to Files must have happened. A Title, or
+    # Lightroom-written XMP, is the marker. Without it the roll is not in Lightroom
+    # (use `filmstamp R## --write`) or step 1 was skipped; either way, stop.
+    lr_marked, _ = find_lightroom_files(folder)
+    has_title = any(before.get(p.name, {}).get("Title") for p in all_files)
+    if not lr_marked and not has_title:
+        raise FilmstampError(
+            f"No file in {folder.name} carries Lightroom-written XMP or a Title, so there is no "
+            "evidence that Save Metadata to Files was done (or that the roll is in Lightroom at all). "
+            "If it is in Lightroom: select the roll -> Metadata -> Save Metadata to Files, then re-run. "
+            "If it never was, use `filmstamp R## --write` instead."
+        )
+
+    items: list[tuple[Path, dict[str, object]]] = []
+    print(f"FILL ({'WRITE' if args.write else 'dry run, nothing is written'}) — {roll_name.strip()} — "
+          f"{camera.get('model', '?')} — {folder.resolve().name}")
+    print(f"Evidence: {len(lr_marked)} file(s) with Lightroom XMP, "
+          f"{sum(1 for p in all_files if before.get(p.name, {}).get('Title'))} with a Title.\n")
+    for r in records:
+        for path in sorted(r.scan_paths):
+            add, notes = fill_plan(r, camera, identity, keywords, where_root, before.get(path.name, {}), retired)
+            if add:
+                items.append((path, add))
+            summary = ", ".join(sorted(t.split(":")[-1] for t in add)) or "nothing to add"
+            print(f"{r.frame_number:>3}  {path.name}: {summary}")
+            for note in notes:
+                print(f"       note: {note}")
+    for note in lookup_notices:
+        print(f"NOTE: {note}")
+    print(f"\n{len(items)} of {len(all_files)} file(s) would get additions.")
+    print("\n" + FILL_BEFORE + "\n\n" + FILL_AFTER)
+    if not args.write:
+        print("\nNothing was written. Re-run with --write once the steps above are done.")
+        return 0
+    if not items:
+        print("\nNothing to add.")
+        return 0
+
+    with tempfile.TemporaryDirectory(prefix="filmstamp-fill-") as tmp:
+        argfile = Path(tmp) / "args.txt"
+        write_fill_argfile(argfile, items, Path(tmp))
+        proc = subprocess.run(
+            ["exiftool", "-charset", "iptc=UTF8", "-@", str(argfile), "-common_args", "-overwrite_original_in_place"],
+            capture_output=True, text=True,
+        )
+    after = read_tags_for_verification([p for p, _ in items])
+    failed = False
+    for path, add in items:
+        problems = verify_fill(add, before.get(path.name, {}), after.get(path.name, {}))
+        if problems:
+            failed = True
+            print(f"VERIFICATION FAILED {path.name}: {'; '.join(problems)}", file=sys.stderr)
+    if proc.returncode != 0:
+        failed = True
+        print(f"ExifTool reported an error:\n{(proc.stdout + proc.stderr).strip()}", file=sys.stderr)
+    if failed:
+        return 1
+    print(f"\nAdded and verified in {len(items)} file(s); nothing existing was changed or removed.")
+    return 0
 
 
 def run_check_profile(argv: list[str]) -> int:
@@ -2603,8 +3342,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if argv and argv[0] == "sheet":
             return run_sheet(parse_sheet_args(argv[1:]))
+        if argv and argv[0] == "positives":
+            return run_positives(parse_positives_args(argv[1:]))
         if argv and argv[0] == "audit":
             return run_audit(argv[1:])
+        if argv and argv[0] == "fill":
+            return run_fill(argv[1:])
         if argv and argv[0] == "check-profile":
             return run_check_profile(argv[1:])
         if argv and argv[0] == "lenses":

@@ -27,6 +27,7 @@ expected_frames = 13
 [cameras."zeiss ikon ikonta"]
 make            = "Zeiss Ikon"
 model           = "Ikonta 521/2"
+keyword         = "Zeiss Ikon Ikonta 521/2"   # camera keyword (Lightroom's spelling); EXIF Model stays as above
 film_format     = "6x9"
 film_holder     = "Lomography 120 Film Mask"
 body_serial     = "IK0001"
@@ -61,20 +62,24 @@ model = "MIR 38B 65mm f/3.5"
 focal_length_mm = 65
 
 [lenses.biometar-80]
-make = "Carl Zeiss Jena"
+make = "Zeiss Ikon"
 model = "Biometar 80mm f/2.8 Zebra"
 focal_length_mm = 80
 lens_serial = "300001"
 
 [lenses.biometar-120]
-make = "Carl Zeiss Jena"
+make = "Zeiss Ikon"
 model = "Biometar 120mm f/2.8 Zebra"
 focal_length_mm = 120
 lens_serial = "300002"
 
 # keys are matched case-insensitively against the roll name, longest first
 [film_stocks."ilford fp4"]
-name = "Ilford FP4 Plus 125"
+name = "Ilford FP4 Plus"
+type = "bw"
+
+[film_stocks."ilford hp5"]
+name = "Ilford HP5 Plus"
 type = "bw"
 
 [film_stocks."ilford xp2"]
@@ -96,23 +101,37 @@ developed_at   = ""
 developer      = ""
 filter         = ""
 
+# Filter names, spelled exactly as in the Lightroom catalog (~PHOTOGRAPHY > ~Filter).
+# --filter and [roll_defaults] filter accept only these names; anything else is a hard stop.
+[filters]
+yellow = { name = "yellow filter" }
+red    = { name = "red filter" }
+cpl    = { name = "CPL filter" }
+
 [keywords]
 emit_film_stock  = true
-emit_film_format = true
-emit_camera      = true
+emit_film_format = false
+emit_camera      = false   # the camera belongs to ~CAMERA in Lightroom: one home per fact
 emit_filter      = true
 extra = []
+# Names filmstamp used to write and no longer does. A pre-import re-stamp (--force) removes them.
+retired = ["Ilford FP4 Plus 125"]
 
-# Place keywords from GPS (offline GeoNames table). Written as ~WHERE|Country|State|Place,
-# the place name as a plain keyword, and City / State / Country in the IPTC fields.
-# Names must match your Lightroom keyword tree exactly. Remove this section to switch it off.
+[keywords.parents]
+film_stock = "~FILM|~Filmstock"
+filter     = "~PHOTOGRAPHY|~Filter"
+
+# Place keywords from GPS (offline GeoNames table). Written as ~WHERE|Country|State|Place
+# plus the place name as a plain keyword. Names must match the Lightroom catalog exactly.
 [where]
-root  = "~WHERE"
+root = "~WHERE"
 known = []                   # place names you already have; others are reported as new
 
 [where.countries]            # GeoNames country code -> your top-level name
 US = "USA"
 DE = "Germany"
+CA = "Canada"
 
 [where.rename]               # GeoNames spelling -> your spelling
-# "West Sedona" = "Sedona"
+"West Sedona" = "Sedona"
+"Village of Oak Creek" = "Sedona"
