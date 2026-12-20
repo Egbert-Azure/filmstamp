@@ -191,10 +191,10 @@ re-export of the same rolls now yields `Biometar 2.8/80` and `Biometar 2.8/120  
 
 | Roll | Frames | Snaps | Snap coverage | Lens values | Null GPS | Burst-logged | Notes |
 |---|---|---|---|---|---|---|---|
-| R55 GP3 | 13 | 8 | 1–7, 9 | `''`, `'Car Zeiss '`, `'Mir-38B f3.5 65mm'` | 8, 11 | 2 | - |
-| R36 FP4 | 13 | 9 | 1–3, 5–9, 13 | `'Car Zeiss '` | 4, 6, 7, 11 | 4 | - |
-| R49 FP4 | 13 | 6 | 1, 5, 8, 11–13 | `'Car Zeiss '`, `'Car Zeiss'` | 2, 3 | **7** | `"2x Teleconverter "` |
-| R54 FP4 | 13 | 6 | 1–4, 9, 13 | `'Car Zeiss '`, `'Mir-38B f3.5 65mm'` | 5, 6, 7 | **8** | - |
+| R55 GP3 | 13 | 8 | 1–7, 9 | `''`, `'Carl Zeiss '`, `'Mir-38B f3.5 65mm'` | 8, 11 | 2 | - |
+| R36 FP4 | 13 | 9 | 1–3, 5–9, 13 | `'Carl Zeiss '` | 4, 6, 7, 11 | 4 | - |
+| R49 FP4 | 13 | 6 | 1, 5, 8, 11–13 | `'Carl Zeiss '`, `'Carl Zeiss'` | 2, 3 | **7** | `"2x Teleconverter "` |
+| R54 FP4 | 13 | 6 | 1–4, 9, 13 | `'Carl Zeiss '`, `'Mir-38B f3.5 65mm'` | 5, 6, 7 | **8** | - |
 
 **The number of scanned files is authoritative.** The profile does carry an optional
 `expected_frames` per camera (13 for the Pentacon Six TL, 8 for the Ikonta 521/2). It is a
