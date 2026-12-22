@@ -2338,7 +2338,7 @@ def test_fill_adds_only_absent_tags_never_overwrites_never_clears(tmp_path, caps
     # a second run has nothing left to add and changes no byte
     snapshot = {p.name: p.read_bytes() for p in scan_dir.iterdir()}
     assert _fill(export, scan_dir, profile, "--write") == 0
-    assert "Nothing to add" in capsys.readouterr().out
+    assert "Nothing missing" in capsys.readouterr().out
     assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == snapshot
 
 
@@ -2618,3 +2618,27 @@ def test_fill_gives_unlogged_frames_what_is_certain_for_the_roll(tmp_path, capsy
     assert t["Model"] and "Ilford FP4 Plus" in t["Subject"]
     assert t.get("LensModel") == lens
     assert not set(_UNKNOWABLE) & set(t)
+
+
+def test_fill_reports_a_differing_date_and_leaves_it(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path, n=1)
+    _lightroom_seed(scan_dir)  # capture date 2020, the log says otherwise
+    assert _fill(export, scan_dir, profile, "--write") == 0
+    out = capsys.readouterr().out
+    assert "date differs: file 2020:01:01 00:00, log " in out
+    assert _read(next(scan_dir.glob("*.tif")), "-DateTimeOriginal")["DateTimeOriginal"] == "2020:01:01 00:00:00"
+
+
+def test_fill_names_a_new_place_only_when_it_gets_added(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path, n=1)
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=1)
+    roll["frames"]["1"]["location"] = {"latitude": 45.3001, "longitude": -122.9732}
+    _write_roll_zip(export, roll)
+    _lightroom_seed(scan_dir)
+    assert _fill(export, scan_dir, profile) == 0
+    assert "Place 'Newberg'" in capsys.readouterr().out
+    assert _fill(export, scan_dir, profile, "--write") == 0
+    capsys.readouterr()
+    assert _fill(export, scan_dir, profile) == 0
+    out = capsys.readouterr().out
+    assert "Newberg" not in out and "Nothing missing" in out and "--write" not in out

@@ -1041,9 +1041,11 @@ final class FillModel: ObservableObject, BusyModel {
         }
         checkedKey = key
         pending = Int(firstMatch(#"^(\d+) of \d+ file\(s\) would get additions"#, in: r.out) ?? "") ?? 0
+        let differing = matches(#"^\s+note: (date differs):"#, in: r.out).count
+        let dates = differing > 0 ? " \(differing) file(s) have a date that differs from the log, see below." : ""
         message = pending > 0
-            ? (.ok, "\(pending) file(s) would get additions. Check the list, then Write.")
-            : (.info, "Nothing to add.")
+            ? (.ok, "\(pending) file(s) would get additions. Check the list, then Write." + dates)
+            : (.info, "Nothing missing in these files." + dates)
     }
 
     func write() async {

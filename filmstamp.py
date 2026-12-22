@@ -3421,18 +3421,29 @@ def run_fill(argv: list[str]) -> int:
             add, notes = fill_plan(r, camera, identity, keywords, where_root, before.get(path.name, {}), retired)
             if add:
                 items.append((path, add))
-            summary = ", ".join(sorted(t.split(":")[-1] for t in add)) or "nothing to add"
+            summary = ", ".join(sorted(t.split(":")[-1] for t in add)) or "nothing missing"
+            # Compared to the minute; a differing date is reported, never changed.
+            in_file = str(before.get(path.name, {}).get("DateTimeOriginal") or "")[:16]
+            logged_date = r.date_time_original[:16]
+            if in_file and logged_date and in_file != logged_date:
+                notes.append(f"date differs: file {in_file}, log {logged_date} (not changed)")
             print(f"{r.frame_number:>3}  {path.name}  [filter: {filter_label(r, keywords)}]: {summary}")
             for note in notes:
                 print(f"       note: {note}")
+    added_places = {
+        level for _, add in items for h in add.get("XMP-lr:HierarchicalSubject", [])
+        if h.startswith(f"{where_root}|") for level in h.split("|")
+    }
     for note in lookup_notices:
-        print(f"NOTE: {note}")
+        place = re.match(r"Place '(.+)' is not in", note)
+        if place is None or place.group(1) in added_places:
+            print(f"NOTE: {note}")
     print(f"\n{len(items)} of {len(all_files)} file(s) would get additions.")
+    if not items:
+        print("\nNothing missing in these files, so there is nothing to write.")
+        return 0
     if not args.write:
         print("\nNothing was written. Re-run with --write to add them.")
-        return 0
-    if not items:
-        print("\nNothing to add.")
         return 0
 
     with tempfile.TemporaryDirectory(prefix="filmstamp-fill-") as tmp:
