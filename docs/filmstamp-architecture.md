@@ -269,7 +269,7 @@ It would be a serious error to act on any of it automatically.
 
 ### 5.3a Gear in notes - closed-vocabulary matching
 
-> **Specified, not built.** The note matching below and the `[converters]` table do not exist in the code. Built (Oct 2026): a `[filters]` table of catalog-spelled names (`yellow filter`, `red filter`, `CPL filter`, from the Keyword Cookbook §3.2, ~PHOTOGRAPHY > ~Filter), and the roll-level `--filter` / `[roll_defaults] filter`, which accept only those exact names - an unknown name is a hard stop. The aliases and the "Yellow Filter"-style names in the examples below are superseded by the catalog spelling.
+> **Specified, not built.** The note matching below and the `[converters]` table do not exist in the code. Built (Oct 2026): a `[filters]` table of catalog-spelled names (`yellow filter`, `red filter`, `CPL filter`, from the Keyword Cookbook §3.2, ~PHOTOGRAPHY > ~Filter), and the roll-level `--filter` / `[roll_defaults] filter`, which accept only those exact names — an unknown name is a hard stop. Also built (Dec 2026): a `lensName` that matches a `[filters]` name (case and spacing ignored) is that frame's filter, not a lens: it is written as the frame's filter keyword and the lens counts as not recorded. The note is read first: a `[filters]` name in it is the frame's filter; "no filter" or "without filter" means none, whatever `lensName` or `--filter` says; a note saying nothing about filters leaves it to `lensName`. The dry runs list the filter per frame. The aliases and the "Yellow Filter"-style names in the examples below are superseded by the catalog spelling.
 
 afilm has no field for a filter or a teleconverter, so both reach the export only inside a
 note. Two independent kinds of gear, sometimes in the same note:
@@ -704,8 +704,7 @@ stamped in 2027 would carry 2026.
    same refusal in the table and in `R##.html`, and the app's Write button stays disabled.
    Message: "This roll is in Lightroom. Make corrections there. The back catalogue is handled
    only by the audit/fill sequence." **Limit:** no marker is not proof the roll was
-   never imported, and cloud placeholders cannot be read without a download, so they are only
-   reported.
+   never imported. Cloud placeholders are downloaded before the check.
    **The safety-root check must compare `Path.resolve()` output, not path strings.** That
    tree is symlinked and Synology-backed: string comparison can be defeated in both
    directions. Include a `..`-traversal guard.
@@ -727,8 +726,8 @@ stamped in 2027 would carry 2026.
 8. Count mismatch: a contiguous trailing shortfall or excess is a warning; any other shape
    is an error. See §6.2 rule 5.
 9. Unresolved camera or lens alias = error, not a guess.
-10. A file that is a Synology Drive cloud placeholder rather than a materialised local file
-    is refused before any write, naming the files that need downloading.
+10. A Synology Drive cloud placeholder is downloaded (by reading it in full) before it is
+    used. A file still not local afterwards is an error, before any write, naming the files.
 11. The run's HTML output is named **`R##.html`** for the roll, not `review.html`. It sits
     beside the `R##.pdf` contact sheet in the roll folder and is the roll's permanent data
     record, not a scratch file: it must never claim "dry run" after a real write, and must

@@ -1090,7 +1090,7 @@ def test_is_cloud_placeholder_detects_sparse_file_but_not_real_ones(tmp_path):
     assert fs.is_cloud_placeholder(placeholder) is True
 
 
-def test_write_refuses_cloud_placeholder_files(tmp_path):
+def test_write_refuses_a_placeholder_that_cannot_be_downloaded(tmp_path):
     data_json = _extract_fixture("R55 GP3.zip", tmp_path)
     scan_dir = _make_scan_folder(tmp_path)
     profile_path = _profile_for(tmp_path)
@@ -1109,6 +1109,26 @@ def test_write_refuses_cloud_placeholder_files(tmp_path):
 
     # refused before writing anything, including files that were fully materialized
     assert not any("_original" in p.name for p in scan_dir.iterdir())
+
+
+def test_placeholders_are_downloaded_by_reading_them(tmp_path, monkeypatch, capsys):
+    files = [tmp_path / "a.tif", tmp_path / "b.tif"]
+    for f in files:
+        f.write_bytes(b"x" * 3_000_000)
+    remote = set(files)
+    real_open = Path.open
+
+    def fake_open(self, *args, **kwargs):
+        remote.discard(self)  # reading is what makes Synology Drive fetch the file
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fake_open)
+    monkeypatch.setattr(fs, "is_cloud_placeholder", lambda p: p in remote)
+    fs.materialize(files)
+    assert not remote
+    assert "Downloading 2 file(s) from the NAS…" in capsys.readouterr().out
+    fs.materialize(files)  # already local: silent
+    assert capsys.readouterr().out == ""
 
 
 def _single_frame_roll(tmp_path: Path, note: str = "", location: dict | None = None) -> Path:
@@ -1527,6 +1547,7 @@ def test_sheet_pages_longer_rolls_continue_on_a_second_page():
         ("Pentacon Six TL R44 003.tif", ("44", 3)),
         ("Pentacon Six R50 001-positive.tif", ("50", 1)),
         ("Between the Viewer and the View R25 006.jpg", ("25", 6)),
+        ("Front Door R7 (1).jpg", ("7", 1)),
     ],
 )
 def test_parse_frame_ref(name, expected):
@@ -1921,7 +1942,7 @@ def test_audit_unstamped_roll_reports_everything_missing_and_changes_nothing(tmp
     assert _audit(export, scan_dir, profile) == 0
     out = capsys.readouterr().out
     assert "0 fully stamped, 0 partially stamped, 3 unstamped" in out
-    assert "Nothing was written" in out and "Save Metadata to Files" in out
+    assert "Nothing was written" in out and "Save Metadata to Files" not in out
     assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == before  # no files added or touched
 
 
@@ -2128,13 +2149,13 @@ def test_filmstamp_own_xmp_is_not_a_lightroom_marker(tmp_path):
     scan_dir = _make_scan_folder(tmp_path)
     target = sorted(scan_dir.glob("*.tif"))[0]
     _lightroom_stamp(target, **{"XMP-lr:HierarchicalSubject": "~WHERE|USA", "XMP-dc:Subject": "x"})
-    marked, _ = fs.find_lightroom_files(scan_dir)
+    marked = fs.find_lightroom_files(scan_dir)
     assert marked == []
 
 
 def test_fixture_folders_are_not_marked(tmp_path):
     scan_dir = _make_scan_folder(tmp_path)
-    assert fs.find_lightroom_files(scan_dir) == ([], [])
+    assert fs.find_lightroom_files(scan_dir) == []
 
 
 # --- verification of the 18 Oct tags (rule 12) --------------------------------------
@@ -2276,13 +2297,13 @@ def _fill(export, scan_dir, profile, *extra):
     return fs.main(["fill", str(export), str(scan_dir), "--profile", profile, *extra])
 
 
-def test_fill_dry_run_writes_nothing_and_prints_the_lightroom_steps(tmp_path, capsys):
+def test_fill_dry_run_writes_nothing_and_prints_no_lightroom_steps(tmp_path, capsys):
     scan_dir, export, profile = _audit_setup(tmp_path)
     _lightroom_seed(scan_dir)
     before = {p.name: p.read_bytes() for p in scan_dir.iterdir()}
     assert _fill(export, scan_dir, profile) == 0
     out = capsys.readouterr().out
-    assert "Save Metadata to Files" in out and "Read Metadata from Files" in out
+    assert "Save Metadata to Files" not in out and "Read Metadata from Files" not in out
     assert "Nothing was written" in out
     assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == before
 
@@ -2354,3 +2375,122 @@ def test_fill_verification_catches_an_overwrite():
     assert fs.verify_fill({"EXIF:Copyright": "c"}, before, {**before, "Copyright": "c"}) == []
     assert any("Artist" in m for m in fs.verify_fill({}, before, {"Artist": "Jane Doe", "Subject": ["Portfolio"]}))
     assert any("lost" in m for m in fs.verify_fill({}, before, {"Artist": "Someone Else", "Subject": []}))
+
+
+def test_fill_fixed_lens_camera_ignores_the_recorded_lens_name(profile):
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=1)
+    for frame in roll["frames"].values():
+        frame["lensName"] = "Mystery Lens"
+    camera = profile["cameras"]["zeiss ikon ikonta"]
+    mapping = {1: [Path("x.tif")]}
+    records, _, _ = fs.build_frame_records(roll, profile, camera, mapping, None, None, fill=True)
+    assert records[0].lens_key == "tessar-105"
+    assert records[0].unknown_lens == ""
+    with pytest.raises(fs.UnknownLensError):  # stamping still stops
+        fs.build_frame_records(roll, profile, camera, mapping, None, None)
+
+
+def test_fill_unknown_lens_warns_and_writes_everything_but_the_lens(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path, n=1)
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=1)
+    for frame in roll["frames"].values():
+        frame["lensName"] = "Mystery Lens"
+        frame["location"] = {"latitude": 48.1, "longitude": 11.5}
+    _write_roll_zip(export, roll)
+    scan = next(scan_dir.glob("*.tif"))
+    _exiftool("-XMP-dc:Title=Held In Place", scan)
+    assert _fill(export, scan_dir, profile, "--write") == 0
+    assert "unknown lens 'Mystery Lens'" in capsys.readouterr().out
+    t = _read(scan, "-LensModel", "-LensMake", "-FocalLength", "-GPSLatitude", "-FNumber", "-Model")
+    assert not {"LensModel", "LensMake", "FocalLength"} & set(t)
+    assert "GPSLatitude" in t and "FNumber" in t and "Model" in t
+
+
+def _filter_roll(n_frames: int = 2) -> dict:
+    """Frame 1 has the filter in the lens field, frame 2 a real lens."""
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=n_frames)
+    roll["frames"]["1"]["lensName"] = "Yellow Filter"
+    return roll
+
+
+@pytest.mark.parametrize("camera_key,fill", [
+    ("zeiss ikon ikonta", False), ("zeiss ikon ikonta", True), ("pentacon", False), ("pentacon", True),
+])
+def test_filter_in_lens_field_is_the_frames_filter_not_a_lens(profile, camera_key, fill):
+    camera = profile["cameras"][camera_key]
+    mapping = {1: [Path("a.tif")], 2: [Path("b.tif")]}
+    roll = _filter_roll()
+    if camera.get("fixed_lens"):
+        roll["frames"]["2"]["lensName"] = ""
+    records, _, _ = fs.build_frame_records(roll, profile, camera, mapping, None, None, fill=fill)
+    first, second = records
+    assert first.lens_key == camera["default_lens"] and first.unknown_lens == ""
+    assert ("LENS-FALLBACK" in first.flags) is not camera.get("fixed_lens", False)
+    assert "yellow filter" in fs.frame_keywords(first, [])
+    assert "yellow filter" not in fs.frame_keywords(second, [])
+
+
+def test_filter_in_lens_field_is_stamped_and_audited_as_that_frames_keyword(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path, n=2)
+    _write_roll_zip(export, _filter_roll())
+    _stamp(export, scan_dir, profile)
+    first, second = sorted(scan_dir.glob("*.tif"))
+    assert "yellow filter" in _read(first, "-Subject")["Subject"]
+    assert "yellow filter" not in _read(second, "-Subject")["Subject"]
+    capsys.readouterr()
+    assert _audit(export, scan_dir, profile) == 0
+    assert "2 fully stamped" in capsys.readouterr().out
+
+
+def test_fill_adds_the_filter_keyword_from_the_lens_field(tmp_path):
+    scan_dir, export, profile = _audit_setup(tmp_path, n=2)
+    _write_roll_zip(export, _filter_roll())
+    _lightroom_seed(scan_dir)
+    assert _fill(export, scan_dir, profile, "--write") == 0
+    first, second = sorted(scan_dir.glob("*.tif"))
+    assert "yellow filter" in _read(first, "-Subject")["Subject"]
+    assert "yellow filter" not in _read(second, "-Subject")["Subject"]
+
+
+@pytest.mark.parametrize("note,lens,expected", [
+    ("Yellow Filter", "", ["yellow filter"]),
+    ("with yellow filter ", "", ["yellow filter"]),
+    ("without filter", "Yellow Filter", []),
+    ("no filter", "Yellow Filter", []),
+    ("without yellow filter", "Yellow Filter", []),
+    ("red filter", "Yellow Filter", ["red filter"]),
+    ("by the lake", "Yellow Filter", ["yellow filter"]),
+    ("by the lake", "", []),
+])
+def test_note_settles_the_filter_else_the_lens_field(profile, note, lens, expected):
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=1)
+    roll["frames"]["1"].update(note=note, lensName=lens)
+    camera = profile["cameras"]["zeiss ikon ikonta"]
+    for fill in (False, True):
+        records, _, _ = fs.build_frame_records(roll, profile, camera, {1: [Path("a.tif")]}, None, None, fill=fill)
+        assert fs.filter_label(records[0], []) == (", ".join(expected) or "none")
+        assert records[0].lens_key == "tessar-105"
+
+
+def test_note_without_filter_beats_a_roll_wide_filter(profile):
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=2)
+    roll["frames"]["1"]["note"] = "without filter"
+    camera = profile["cameras"]["zeiss ikon ikonta"]
+    records, _, _ = fs.build_frame_records(
+        roll, profile, camera, {1: [Path("a.tif")], 2: [Path("b.tif")]}, None, None)
+    roll_wide = [fs.placed_keyword(profile, "filter", "red filter")]
+    assert [fs.filter_label(r, roll_wide) for r in records] == ["none", "red filter"]
+
+
+def test_dry_runs_show_the_filter_per_frame(tmp_path, capsys):
+    scan_dir, export, profile = _audit_setup(tmp_path, n=2)
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=2)
+    roll["frames"]["1"]["note"] = "with yellow filter"
+    _write_roll_zip(export, roll)
+    assert fs.run(fs.parse_args([str(export), str(scan_dir), "--profile", profile, "--no-open"])) == 0
+    table = capsys.readouterr().out
+    assert "Filter" in table and table.count("yellow filter") >= 2  # filter and note columns
+    _lightroom_seed(scan_dir)
+    assert _fill(export, scan_dir, profile) == 0
+    out = capsys.readouterr().out
+    assert "[filter: yellow filter]" in out and "[filter: none]" in out

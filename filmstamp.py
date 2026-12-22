@@ -21,7 +21,7 @@ import tomllib
 import zipfile
 import zlib
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -37,6 +37,10 @@ TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 
 class FilmstampError(Exception):
     """A hard-stop condition: the tool refuses to guess."""
+
+
+class UnknownLensError(FilmstampError):
+    """A recorded lens name that the profile does not have."""
 
 
 def _require(d: dict, key: str, context: str) -> object:
@@ -95,7 +99,7 @@ def resolve_lens(raw_name: str, camera: dict, profile: dict) -> tuple[str, dict,
             (k for k in lenses if normalize_gear(k) == normalized), None
         )
         if lookup_key is None:
-            raise FilmstampError(
+            raise UnknownLensError(
                 f"Unresolved lens {raw_name!r} (normalised {normalized!r}). "
                 f'Add [lenses."{normalized}"] to the profile — never guessed.'
             )
@@ -245,9 +249,38 @@ class FrameSource:
     date_local: datetime
     note: str
     location: tuple[float, float] | None
+    filters: tuple[str, ...] = ()  # [filters] names, from the note or else the lens field
+    filter_from_note: bool = False  # the note settles the filter, even as "none"
 
 
-def load_frames(roll: dict) -> list[FrameSource]:
+def filter_in_lens_field(raw: str, profile: dict) -> str:
+    """The [filters] name the afilm lens field holds, in the profile's spelling, or ""."""
+    key = normalize_gear(raw)
+    names = (f.get("name", "") for f in profile.get("filters", {}).values())
+    return next((n for n in names if n and normalize_gear(n) == key), "")
+
+
+def filters_in_note(note: str, profile: dict) -> tuple[tuple[str, ...], bool]:
+    """(filters the note names, whether the note settles the question). "no filter",
+    "without filter" and "without yellow filter" settle it as none."""
+    text = normalize_gear(note)
+    named: list[str] = []
+    settled = re.search(r"\b(?:no|without) filters?\b", text) is not None
+    for entry in profile.get("filters", {}).values():
+        name = entry.get("name", "")
+        if not name:
+            continue
+        pattern = re.escape(normalize_gear(name)) + r"(?!\w)"
+        if re.search(r"\b(?:no|without) (?:a |the )?" + pattern, text):
+            settled = True
+        elif re.search(r"(?<!\w)" + pattern, text):
+            named.append(name)
+    return tuple(named), settled or bool(named)
+
+
+def load_frames(roll: dict, profile: dict | None = None) -> list[FrameSource]:
+    """With a profile, each frame's filter is read from its note, else from a lens field
+    naming a filter. Such a lens field is never a lens."""
     sources = []
     for key, f in roll.get("frames", {}).items():
         loc = f.get("location")
@@ -257,10 +290,15 @@ def load_frames(roll: dict) -> list[FrameSource]:
             date_local = datetime.fromisoformat(raw_date)
         except ValueError as exc:
             raise FilmstampError(f"Malformed date {raw_date!r} on frame {key}.") from exc
+        lens_name = f.get("lensName", "")
+        lens_filter = filter_in_lens_field(lens_name, profile) if profile else ""
+        noted, from_note = filters_in_note(f.get("note", ""), profile) if profile else ((), False)
         sources.append(
             FrameSource(
                 number=int(key),
-                lens_name=f.get("lensName", ""),
+                lens_name="" if lens_filter else lens_name,
+                filters=noted if from_note else ((lens_filter,) if lens_filter else ()),
+                filter_from_note=from_note,
                 aperture=_require(f, "aperture", f"on frame {key}"),
                 shutter_speed=_require(f, "shutterSpeed", f"on frame {key}"),
                 date_local=date_local,
@@ -503,6 +541,10 @@ class FrameRecord:
     inferred: bool = False
     # Place hierarchy from GPS, e.g. ["USA", "Arizona", "Sedona"]; None = no GPS or no match.
     where: list[str] | None = None
+    unknown_lens: str = ""  # fill only: a lens name the profile does not have
+    filter_keywords: list[str] = field(default_factory=list)  # this frame's own, as written
+    filter_from_note: bool = False  # then these replace any roll-wide filter
+    filter_vocab: tuple[str, ...] = ()  # every [filters] name
 
 
 def lookup_where(records: list["FrameRecord"], profile: dict) -> list[str]:
@@ -555,10 +597,24 @@ def keyword_paths(keywords: list[str]) -> list[str]:
     return [k for k in keywords if "|" in k]
 
 
+def with_frame_filter(record: "FrameRecord", keywords: list[str]) -> list[str]:
+    """The roll's keywords plus this frame's filter. A filter settled by the frame's note
+    replaces the roll-wide one."""
+    if record.filter_from_note:
+        keywords = [k for k in keywords if keyword_leaf(k) not in record.filter_vocab]
+    return keywords + [k for k in record.filter_keywords if k not in keywords]
+
+
+def filter_label(record: "FrameRecord", keywords: list[str]) -> str:
+    """The filter(s) a frame ends up with, for the dry-run listings."""
+    names = [keyword_leaf(k) for k in with_frame_filter(record, keywords)]
+    return ", ".join(n for n in names if n in record.filter_vocab) or "none"
+
+
 def frame_keywords(record: "FrameRecord", keywords: list[str]) -> list[str]:
     """XMP-dc:Subject and IPTC:Keywords: every keyword by its own name (a path gives its
     last level), then the place name."""
-    return [keyword_leaf(k) for k in keywords] + ([record.where[-1]] if record.where else [])
+    return [keyword_leaf(k) for k in with_frame_filter(record, keywords)] + ([record.where[-1]] if record.where else [])
 
 
 def where_hierarchy(record: "FrameRecord", profile_root: str) -> list[str]:
@@ -569,7 +625,7 @@ def frame_hierarchy(record: "FrameRecord", keywords: list[str], where_root: str)
     """XMP-lr:HierarchicalSubject: the keyword paths, then the place path. Lightroom and
     LightCraft both file a keyword under its path; LightCraft puts a keyword that comes
     without one at the top level of its keyword list."""
-    return keyword_paths(keywords) + where_hierarchy(record, where_root)
+    return keyword_paths(with_frame_filter(record, keywords)) + where_hierarchy(record, where_root)
 
 
 def build_frame_records(
@@ -580,18 +636,38 @@ def build_frame_records(
     snaps_dir: Path | None,
     tz_override: str | None,
     lens_choices: dict[int, str] | None = None,
+    fill: bool = False,
 ) -> tuple[list[FrameRecord], list[str], dict[date, DayZone]]:
     warnings: list[str] = []
     lens_choices = lens_choices or {}
 
     def lens_for(src: FrameSource) -> tuple[str, dict, bool]:
         """The afilm lens name when there is one; else the lens picked with --lens; else
-        the camera's default_lens, provisionally (flagged, and a write refuses it)."""
+        the camera's default_lens, provisionally (flagged, and a write refuses it).
+        For fill, a fixed-lens camera always gets its default_lens, and an unknown lens
+        name gives an empty lens instead of stopping."""
+        if fill and camera.get("fixed_lens"):
+            return resolve_lens("", camera, profile)
         if normalize_gear(src.lens_name) == "" and src.number in lens_choices:
             key, lens, _ = resolve_lens(lens_choices[src.number], camera, profile)
             return key, lens, False
-        return resolve_lens(src.lens_name, camera, profile)
-    sources = load_frames(roll)
+        try:
+            return resolve_lens(src.lens_name, camera, profile)
+        except UnknownLensError:
+            if not fill:
+                raise
+            return "", {}, False
+    sources = load_frames(roll, profile)
+
+    filter_vocab = tuple(f["name"] for f in profile.get("filters", {}).values() if f.get("name"))
+    emit_filter = profile.get("keywords", {}).get("emit_filter", True)
+
+    for src in sources:
+        if not src.filter_from_note and re.search(r"\bfilters?\b", normalize_gear(src.note)):
+            warnings.append(
+                f"Frame {src.number}: the note {src.note.strip()!r} mentions a filter that is "
+                "not in [filters]; no filter read from it."
+            )
 
     expected_frames = camera.get("expected_frames")
     if expected_frames is not None and len(sources) != expected_frames:
@@ -628,6 +704,7 @@ def build_frame_records(
             burst_count += 1
 
         lens_key, lens, used_fallback = lens_for(src)
+        unknown_lens = "" if lens_key else src.lens_name.strip()
         if used_fallback:
             flags.append("LENS-FALLBACK")
             warnings.append(
@@ -673,6 +750,10 @@ def build_frame_records(
                 gps=gps,
                 caption=caption,
                 flags=flags,
+                unknown_lens=unknown_lens,
+                filter_keywords=[placed_keyword(profile, "filter", n) for n in src.filters] if emit_filter else [],
+                filter_from_note=src.filter_from_note,
+                filter_vocab=filter_vocab,
             )
         )
 
@@ -705,6 +786,7 @@ def build_frame_records(
             flag = f"DATE-FROM-{(prev_src or next_src).number}"
         zone_src = prev_src or next_src
         lens_key, lens, _ = lens_for(zone_src)
+        unknown_lens = "" if lens_key else zone_src.lens_name.strip()
         day_zone = day_zones.get(zone_src.date_local.date())
         zone = day_zone.zone if day_zone else ZoneInfo(profile["time"]["timezone"])
         stamp, offset_str, subsec = format_capture_time(dt, zone)
@@ -725,6 +807,7 @@ def build_frame_records(
                 caption=None,
                 flags=["UNLOGGED", flag],
                 inferred=True,
+                filter_vocab=filter_vocab,
             )
         )
 
@@ -741,6 +824,7 @@ def records_fingerprint(records: list[FrameRecord]) -> str:
             r.frame_number, [p.name for p in r.scan_paths], r.date_time_original,
             r.offset_time_original, r.lens_key, r.lens.get("model"), r.lens.get("lens_serial"),
             r.fnumber, r.exposure_time, r.iso, r.gps, r.caption,
+            *r.filter_keywords,
         ]
         for r in records
     ]
@@ -870,14 +954,15 @@ def validate_scan_path(scan_folder: Path, safety_root: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def print_reconciliation_table(
-    roll: dict, roll_number: str | None, camera: dict, records: list[FrameRecord], warnings: list[str]
+    roll: dict, roll_number: str | None, camera: dict, records: list[FrameRecord], warnings: list[str],
+    keywords: list[str],
 ) -> None:
     title = roll.get("name", "").strip()
     header = f"{title} (roll {roll_number or '?'}) — {camera.get('model', '?')} — {len(records)} frame(s)"
     print(header)
     print("-" * len(header))
-    row_fmt = "{:>4}  {:<32}  {:<24}  {:<24}  {:>5}  {:>7}  {:<20}  {:<20}  {:<20}"
-    print(row_fmt.format("Fr#", "File", "Capture Time", "Lens", "f/", "Shutter", "GPS", "Note", "Flags"))
+    row_fmt = "{:>4}  {:<32}  {:<24}  {:<24}  {:>5}  {:>7}  {:<20}  {:<14}  {:<20}  {:<20}"
+    print(row_fmt.format("Fr#", "File", "Capture Time", "Lens", "f/", "Shutter", "GPS", "Filter", "Note", "Flags"))
     for r in records:
         gps = f"{r.gps['lat']:.4f},{r.gps['lon']:.4f}" if r.gps else "-"
         print(
@@ -889,6 +974,7 @@ def print_reconciliation_table(
                 _fmt_num(r.fnumber) if r.fnumber is not None else "-",
                 r.exposure_time or "-",
                 gps,
+                filter_label(r, keywords),
                 r.caption or "-",
                 ",".join(r.flags) or "-",
             )
@@ -925,18 +1011,16 @@ IN_LIGHTROOM_MESSAGE = (
 )
 
 
-def find_lightroom_files(folder: Path) -> tuple[list[Path], list[Path]]:
-    """(files carrying Lightroom-written XMP, cloud placeholders that could not be read).
+def find_lightroom_files(folder: Path) -> list[Path]:
+    """Files carrying Lightroom-written XMP. Cloud placeholders are downloaded first.
 
     Markers: a Lightroom software agent in the XMP edit history or CreatorTool, or any
     XMP-crs (Camera Raw settings) tag. XMP-lr tags are NOT a marker: filmstamp writes
     XMP-lr:HierarchicalSubject itself. The limit: no marker is not proof that the roll
     was never imported (Lightroom writes XMP only when told to or when auto-write is
-    on), and a placeholder cannot be read without a download, so it is only reported."""
-    candidates, placeholders = [], []
-    for p in sorted(folder.iterdir()):
-        if p.is_file() and p.suffix.lower() in SHEET_EXTENSIONS:
-            (placeholders if is_cloud_placeholder(p) else candidates).append(p)
+    on)."""
+    candidates = folder_images(folder)
+    materialize(candidates)
     marked: list[Path] = []
     for i in range(0, len(candidates), 200):
         chunk = candidates[i:i + 200]
@@ -952,7 +1036,11 @@ def find_lightroom_files(folder: Path) -> tuple[list[Path], list[Path]]:
             )
             if hit:
                 marked.append(Path(rec["SourceFile"]))
-    return marked, placeholders
+    return marked
+
+
+def folder_images(folder: Path) -> list[Path]:
+    return [p for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.lower() in SHEET_EXTENSIONS]
 
 
 def lightroom_notice(marked: list[Path]) -> str:
@@ -1041,6 +1129,7 @@ def render_review_html(
                     "snap_uri": snap_uri,
                     "capture_time": f"{r.date_time_original} {r.offset_time_original}",
                     "lens": r.lens.get("model", ""),
+                    "filter": filter_label(r, keywords),
                     "aperture": f"f/{_fmt_num(r.fnumber)}" if r.fnumber is not None else "",
                     "shutter": r.exposure_time or "",
                     "iso": r.iso if r.iso is not None else "",
@@ -1311,6 +1400,33 @@ def is_cloud_placeholder(path: Path) -> bool:
     if st.st_size > 0 and st.st_blocks == 0:
         return True
     return False
+
+
+def materialize(paths: list[Path]) -> None:
+    """Downloads cloud placeholders by reading each one in full, which makes Synology Drive
+    fetch it. Stops if any is still not local afterwards. The app shows the two printed
+    lines as its progress text."""
+    pending = sorted({p for p in paths if is_cloud_placeholder(p)})
+    if not pending:
+        return
+    print(f"Downloading {len(pending)} file(s) from the NAS…", flush=True)
+    failed = []
+    for p in pending:
+        try:
+            with p.open("rb") as fh:
+                while fh.read(1 << 20):
+                    pass
+        except OSError as exc:
+            failed.append(f"{p.name} ({exc.strerror or exc})")
+            continue
+        if is_cloud_placeholder(p):
+            failed.append(p.name)
+    if failed:
+        raise FilmstampError(
+            "Could not download these cloud placeholder(s). Check that the NAS is reachable and "
+            "Synology Drive is running (not paused), then run again:\n  " + "\n  ".join(failed)
+        )
+    print("Download complete.", flush=True)
 
 
 def find_already_stamped(paths: list[Path]) -> set[str]:
@@ -1622,13 +1738,7 @@ def perform_write(
     file_frame_pairs = [(path, r) for r in records for path in r.scan_paths]
     all_paths = [path for path, _ in file_frame_pairs]
 
-    placeholders = sorted({p.name for p in all_paths if is_cloud_placeholder(p)})
-    if placeholders:
-        raise FilmstampError(
-            "Refusing to write: the following file(s) are Synology Drive cloud "
-            "placeholders, not downloaded locally yet. Materialize them first (Finder → "
-            "right-click → Download Now) and re-run:\n  " + "\n  ".join(placeholders)
-        )
+    materialize(all_paths)
 
     already = set() if force else find_already_stamped(all_paths)
     to_write = [(path, r) for path, r in file_frame_pairs if path.name not in already]
@@ -1720,7 +1830,8 @@ def perform_write(
 # as DCT streams and the text uses PDF's built-in Helvetica, so no dependency is added.
 # ---------------------------------------------------------------------------
 
-SHEET_FRAME_RE = re.compile(r"R(\d+)[\s_-]+(\d{3})(?!\d)")
+# "R7 001", or "R7 (1)" as numbered by a batch rename.
+SHEET_FRAME_RE = re.compile(r"R(\d+)(?:[\s_-]+(\d{3})(?!\d)|[\s_-]*\((\d{1,3})\))")
 SHEET_FOLDER_RE = re.compile(r"^R(\d+)(?:-(.+))?$")
 SHEET_EXTENSIONS = (".tif", ".tiff", ".jpg", ".jpeg")
 STRIPS_PER_PAGE = 8  # a 23-frame roll is eight strips and must fit one page
@@ -1736,7 +1847,7 @@ def parse_frame_ref(filename: str) -> tuple[str, int]:
     """(roll number, frame number) from a finished-file name; the frame number may sit
     anywhere in the name, after a title. Zero or several distinct matches is a hard
     error naming the file."""
-    matches = {(int(r), int(f)) for r, f in SHEET_FRAME_RE.findall(Path(filename).stem)}
+    matches = {(int(r), int(a or b)) for r, a, b in SHEET_FRAME_RE.findall(Path(filename).stem)}
     if len(matches) != 1:
         raise FilmstampError(
             f"Cannot read a single 'R<roll> <frame>' reference from {filename!r} "
@@ -2143,12 +2254,7 @@ def run_sheet(args: argparse.Namespace) -> int:
     frames = select_sheet_files(folder, folder_roll)
     if not frames:
         raise FilmstampError(f"No frames found in {folder}.")
-    placeholders = sorted(f.path.name for f in frames.values() if is_cloud_placeholder(f.path))
-    if placeholders:
-        raise FilmstampError(
-            "These file(s) are Synology Drive cloud placeholders, not downloaded yet; "
-            "materialize them and re-run:\n  " + "\n  ".join(placeholders)
-        )
+    materialize([f.path for f in frames.values()])
 
     meta = sheet_metadata([f.path for f in frames.values()])
     for fr in frames.values():
@@ -2351,9 +2457,6 @@ def plan_positives(folder: Path, folder_roll: str, force: bool = False) -> Posit
         if master is None:
             problems.append(f"Frame {frame}: {newest.relative_to(folder)} has no master scan in the roll folder.")
             continue
-        if is_cloud_placeholder(newest):
-            problems.append(f"Frame {frame}: {newest.relative_to(folder)} is a cloud placeholder, not downloaded yet.")
-            continue
         target = folder / f"{master.stem}{POSITIVE_SUFFIX}.tif"
         replaces = frame in existing
         if replaces and not force:
@@ -2363,6 +2466,7 @@ def plan_positives(folder: Path, folder_roll: str, force: bool = False) -> Posit
         if replaces:
             target = existing[frame]
         moves.append(PositiveMove(frame, newest, target, files[1:], replaces))
+    materialize([m.source for m in moves])
     return PositivePlan(moves, skipped, problems)
 
 
@@ -2548,11 +2652,14 @@ def run(args: argparse.Namespace) -> int:
         developed_at = args.developed_at if args.developed_at is not None else roll_defaults.get("developed_at", "")
 
         lens_choices = parse_lens_specs(
-            args.lens_specs or [], load_frames(roll), camera, profile
+            args.lens_specs or [], load_frames(roll, profile), camera, profile
         )
         records, warnings, day_zones = build_frame_records(
             roll, profile, camera, mapping, snaps_dir, args.tz_override, lens_choices
         )
+        # Everything this run reads, in one download: the Lightroom check covers the whole
+        # folder, and --ext may map files outside it.
+        materialize(folder_images(args.scan_folder) + [p for ps in mapping.values() for p in ps])
         warnings = mapping_warnings + warnings
 
         if stock_warned:
@@ -2562,16 +2669,13 @@ def run(args: argparse.Namespace) -> int:
 
         keywords = build_keywords(profile, camera, stock, filter_name)
 
-        print_reconciliation_table(roll, roll_number, camera, records, warnings)
+        print_reconciliation_table(roll, roll_number, camera, records, warnings, keywords)
 
-        lightroom_marked, lr_placeholders = find_lightroom_files(args.scan_folder)
+        lightroom_marked = find_lightroom_files(args.scan_folder)
         if lightroom_marked:
             print("!" * 78)
             print(f"REFUSED: {lightroom_notice(lightroom_marked)}")
             print("!" * 78)
-        elif lr_placeholders:
-            print(f"Note: {len(lr_placeholders)} cloud placeholder(s) could not be checked for "
-                  "Lightroom XMP without downloading them.")
 
         # The write (if any) happens before the review is rendered — the review page
         # is the archival record and must report what actually landed on disk, never
@@ -2780,6 +2884,7 @@ def audit_statuses(
             ("Caption-Abstract", "Description"),
             lambda: record.caption in (str(actual.get("Caption-Abstract")), str(actual.get("Description"))),
         )
+    keywords = with_frame_filter(record, keywords)
     got = actual.get("Subject") or []
     got = [got] if isinstance(got, str) else list(got)
     if not keywords:
@@ -2876,12 +2981,7 @@ def run_audit(argv: list[str]) -> int:
         all_files = [p for paths in by_frame.values() for p in paths]
         if not all_files:
             raise FilmstampError(f"No image files for R{folder_roll} found in {folder}.")
-        placeholders = sorted(p.name for p in all_files if is_cloud_placeholder(p))
-        if placeholders:
-            raise FilmstampError(
-                "These file(s) are Synology Drive cloud placeholders, not downloaded yet; materialize "
-                "them and re-run:\n  " + "\n  ".join(placeholders)
-            )
+        materialize(all_files)
 
         frame_numbers = {int(k) for k in roll.get("frames", {})}
         logged = {n: p for n, p in by_frame.items() if n in frame_numbers}
@@ -2911,7 +3011,7 @@ def run_audit(argv: list[str]) -> int:
             st = audit_statuses(r, camera, identity, keywords, actual.get(path.name, {}))
             per_file.append(st)
             marks = " ".join(AUDIT_SYMBOL[st[g]] for g, _ in AUDIT_GROUPS)
-            print(f"{r.frame_number:>3}  {path.name:<{width}}  {marks}")
+            print(f"{r.frame_number:>3}  {path.name:<{width}}  {marks}  filter: {filter_label(r, keywords)}")
             if actual.get(path.name, {}).get("Title"):
                 titles += 1
             if args.details:
@@ -2935,11 +3035,7 @@ def run_audit(argv: list[str]) -> int:
     if details:
         print("\nDetails (differs = reported only, never changed):")
         print("\n".join(details))
-    print(
-        "\nNothing was written. Before ANY later fill-in, in Lightroom: select the roll → "
-        "Metadata → Save Metadata to Files (⌘S), so the files hold everything the catalog has; "
-        "after it, Metadata → Read Metadata from Files."
-    )
+    print("\nNothing was written.")
     return 0
 
 
@@ -3004,19 +3100,6 @@ def validate_profile(profile: dict) -> list[str]:
 # against a snapshot taken before, so "never overwrites, never clears" is proven per file.
 # ---------------------------------------------------------------------------
 
-FILL_BEFORE = """\
-Before filling, in Lightroom and on this Mac:
-  1. Back up the Lightroom catalog, and pause Synology Drive.
-  2. Lightroom: select the roll -> Metadata -> Save Metadata to Files (Cmd+S). This pushes
-     catalog-only data (titles, captions, keywords, ratings) into the files, so the files
-     become a superset of the catalog. Without it, step 4 would destroy that data."""
-
-FILL_AFTER = """\
-After filling:
-  4. Lightroom: select the roll -> Metadata -> Read Metadata from Files (or click the
-     metadata badge and choose "Import Settings from Disk"; they are the same operation).
-     Safe now, because step 1 put everything the catalog had into the files and fill only added."""
-
 _FILL_LIST_TAGS = ("XMP-dc:Subject", "IPTC:Keywords", "XMP-lr:HierarchicalSubject")
 _FILL_LENS_TAGS = {"EXIF:LensMake", "EXIF:LensModel", "XMP-aux:Lens", "EXIF:LensSerialNumber", "EXIF:FocalLength"}
 _FILL_GPS_TAGS = {"EXIF:GPSLatitude", "EXIF:GPSLatitudeRef", "EXIF:GPSLongitude", "EXIF:GPSLongitudeRef"}
@@ -3053,6 +3136,8 @@ def fill_plan(
         add[tag] = value
     if "LENS-FALLBACK" in record.flags:
         notes.append("no lens recorded for this frame; lens tags not written")
+    if record.unknown_lens:
+        notes.append(f"WARNING: unknown lens {record.unknown_lens!r}; lens tags not written")
     have_subject = _as_list(actual.get("Subject"))
     have_iptc = _as_list(actual.get("Keywords"))
     missing = [k for k in tags["XMP-dc:Subject"] if k not in have_subject]
@@ -3198,16 +3283,12 @@ def run_fill(argv: list[str]) -> int:
         all_files = [p for paths in by_frame.values() for p in paths]
         if not all_files:
             raise FilmstampError(f"No image files for R{folder_roll} found in {folder}.")
-        placeholders = sorted(p.name for p in all_files if is_cloud_placeholder(p))
-        if placeholders:
-            raise FilmstampError(
-                "These file(s) are Synology Drive cloud placeholders, not downloaded yet; materialize "
-                "them and re-run:\n  " + "\n  ".join(placeholders)
-            )
+        materialize(all_files)
         frame_numbers = {int(k) for k in roll.get("frames", {})}
         logged = {n: p for n, p in by_frame.items() if n in frame_numbers}
-        records, _, _ = build_frame_records(roll, profile, camera, logged, None, None)
+        records, build_warnings, _ = build_frame_records(roll, profile, camera, logged, None, None, fill=True)
         lookup_notices = lookup_where(records, profile)
+        lookup_notices += [w for w in build_warnings if "not in [filters]" in w]
         before = read_tags_for_verification(all_files)
     finally:
         if tmpdir is not None:
@@ -3216,7 +3297,7 @@ def run_fill(argv: list[str]) -> int:
     # C.2 step-1 evidence: Save Metadata to Files must have happened. A Title, or
     # Lightroom-written XMP, is the marker. Without it the roll is not in Lightroom
     # (use `filmstamp R## --write`) or step 1 was skipped; either way, stop.
-    lr_marked, _ = find_lightroom_files(folder)
+    lr_marked = find_lightroom_files(folder)
     has_title = any(before.get(p.name, {}).get("Title") for p in all_files)
     if not lr_marked and not has_title:
         raise FilmstampError(
@@ -3237,15 +3318,14 @@ def run_fill(argv: list[str]) -> int:
             if add:
                 items.append((path, add))
             summary = ", ".join(sorted(t.split(":")[-1] for t in add)) or "nothing to add"
-            print(f"{r.frame_number:>3}  {path.name}: {summary}")
+            print(f"{r.frame_number:>3}  {path.name}  [filter: {filter_label(r, keywords)}]: {summary}")
             for note in notes:
                 print(f"       note: {note}")
     for note in lookup_notices:
         print(f"NOTE: {note}")
     print(f"\n{len(items)} of {len(all_files)} file(s) would get additions.")
-    print("\n" + FILL_BEFORE + "\n\n" + FILL_AFTER)
     if not args.write:
-        print("\nNothing was written. Re-run with --write once the steps above are done.")
+        print("\nNothing was written. Re-run with --write to add them.")
         return 0
     if not items:
         print("\nNothing to add.")

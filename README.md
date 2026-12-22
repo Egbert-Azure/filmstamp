@@ -10,6 +10,8 @@ Writes the per-frame data from an afilm roll export into your scanned film TIFFs
 
 ![Positives: converted files ready to move into the roll folder](docs/screenshot-positives.png)
 
+![Fill: dry run listing the tags an older roll is missing](docs/screenshot-fill.png)
+
 ## Why
 
 afilm records aperture, shutter speed, time, GPS, lens and notes for every frame on the phone. The scans carry none of it. Lightroom only shows what is inside the files, so the data has to be matched to the scans and written into them before import. Doing that by hand is slow and easy to get wrong.
@@ -63,6 +65,8 @@ filmstamp R49 --filter "red filter"   # record a filter for the whole roll
 
 `R49` is looked up as the export zip in `downloads_dir` and the roll folder under `safety_root`. Full paths work too. Other options are listed by `filmstamp --help`.
 
+A filter logged in a frame's afilm note, or in its lens field, becomes that frame's keyword and needs no `--filter`. A note "without filter" means none.
+
 ### Positives
 
 A colour converter such as Filmomat SmartConvert saves its results in a subfolder of the roll folder. Stamping and the contact sheet only look at the roll folder itself, so `filmstamp positives` moves each converted file up and names it after its master scan, `<master name>-positive.tif`.
@@ -92,24 +96,27 @@ The keyword is then written as `~FILM|~Filmstock|Kodak Gold 200` in `XMP-lr:Hier
 
 `fill` adds what a finished roll's files lack. It only adds absent tags, only adds keywords, has no `--force`, and checks the evidence before it writes.
 
-Scan filenames must contain the roll and a three-digit frame, for example `R49 001` or `R49-001`.
+Scan filenames must contain the roll and the frame: three digits, as in `R49 001` or `R49-001`, or in parentheses, as in `R49 (1)`.
+
+A lens name that is not in the profile is a warning here: the other tags are still added. A camera with `fixed_lens = true` always gets its `default_lens`.
 
 Do not run `--write` on a roll that is already in the Lightroom catalog.
 
 ## Safety
 
 - The tool only writes below `safety_root`, compared by resolved path.
-- A write is refused while any frame has no lens, or a file is a cloud placeholder that is not downloaded.
+- Cloud placeholder files are downloaded first. A write is refused while any frame has no lens, or a download failed.
 - `R49.html` is the roll's data record. A dry run never replaces the record of a real write.
 - Pause cloud sync (Synology Drive, iCloud, Dropbox) before `--write`.
 
 ## Mac app
 
-A SwiftUI front end for the same tool, with four tabs: Positives, Stamp, Contact sheet and Settings. The window opens on Stamp.
+A SwiftUI front end for the same tool, with five tabs: Positives, Stamp, Contact sheet, Fill and Settings. The window opens on Stamp.
 
 - **Stamp:** type a roll number or drop the zip. The check runs automatically, and Write only enables after a check passed for exactly those inputs.
 - **Positives:** for colour rolls, shown before Stamp. Type a roll number or drop the roll folder and the dry run starts by itself. Move enables only after a dry run passed for exactly that folder and that "Replace existing -positive.tif" setting. Changing either disables it until the next check.
 - **Contact sheet:** makes the PDF for a roll.
+- **Fill:** adds missing tags to older rolls. The dry run starts by itself and Write waits for it.
 - **Settings:** edits and validates `roll-profile.toml`.
 
 ```bash

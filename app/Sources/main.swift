@@ -11,6 +11,8 @@
 //                  itself; Write stays disabled until a check has passed for exactly these
 //                  inputs, and disables again the moment an input changes.
 //   Contact sheet  R##.pdf for the binder.
+//   Fill           rolls already in Lightroom: adds missing tags. Same gate: the dry run runs
+//                  by itself, Write waits for it.
 //   Settings       roll-profile.toml as text, validated by the tool before it is saved.
 
 import SwiftUI
@@ -66,7 +68,9 @@ enum Tool {
         return found
     }
 
-    static func run(_ args: [String]) async -> RunResult {
+    /// `progress` gets the download notice while the tool is still running, then `nil`
+    /// when the download is done.
+    static func run(_ args: [String], progress: (@MainActor @Sendable (String?) -> Void)? = nil) async -> RunResult {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
@@ -96,7 +100,20 @@ enum Tool {
                 for (pipe, sink) in [(outPipe, out), (errPipe, err)] {
                     group.enter()
                     DispatchQueue.global(qos: .userInitiated).async {
-                        sink.add(pipe.fileHandleForReading.readDataToEndOfFile())
+                        var downloading = false
+                        while true {
+                            let chunk = pipe.fileHandleForReading.availableData
+                            if chunk.isEmpty { break }
+                            sink.add(chunk)
+                            guard let progress, sink === out else { continue }
+                            let text = sink.text
+                            let notice = firstMatch(#"^(Downloading \d+ file\(s\) from the NAS…)$"#, in: text)
+                            let now = notice != nil && !text.contains("Download complete.")
+                            if now != downloading {
+                                downloading = now
+                                DispatchQueue.main.async { progress(now ? notice : nil) }
+                            }
+                        }
                         group.leave()
                     }
                 }
@@ -286,10 +303,25 @@ struct EnvironmentBanner: View {
     }
 }
 
+// MARK: - Progress
+
+@MainActor
+protocol BusyModel: AnyObject { var busy: String? { get set } }
+
+extension BusyModel {
+    /// Shows the tool's download notice in place of the current progress text.
+    func downloadNotice() -> @MainActor @Sendable (String?) -> Void {
+        let label = busy
+        return { [weak self] notice in
+            if self?.busy != nil { self?.busy = notice ?? label }
+        }
+    }
+}
+
 // MARK: - Stamp
 
 @MainActor
-final class StampModel: ObservableObject {
+final class StampModel: ObservableObject, BusyModel {
     @Published var roll = ""
     @Published var resolved: Resolved?
     @Published var exportOverride: String?
@@ -394,7 +426,7 @@ final class StampModel: ObservableObject {
         let key = currentKey
         busy = "Checking (nothing is written to the scans)…"
         checkOK = false; written = false; outcome = nil; reviewURL = nil
-        let r = await Tool.run(baseArgs + ["--no-open"])
+        let r = await Tool.run(baseArgs + ["--no-open"], progress: downloadNotice())
         busy = nil
         guard key == currentKey else { return }   // inputs changed while it ran
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
@@ -444,7 +476,7 @@ final class StampModel: ObservableObject {
         busy = "Writing and verifying every file…"
         var args = baseArgs + ["--write", "--no-open"]
         if force { args.append("--force") }
-        let r = await Tool.run(args)
+        let r = await Tool.run(args, progress: downloadNotice())
         busy = nil
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
         written = true
@@ -590,7 +622,7 @@ struct StampView: View {
 /// master scan with -positive.tif. The dry run runs by itself, and Move is enabled only after
 /// it passed for exactly this folder and this Replace setting.
 @MainActor
-final class PositivesModel: ObservableObject {
+final class PositivesModel: ObservableObject, BusyModel {
     nonisolated static let hint = "Colour rolls, after SmartConvert: type a roll number like R56, or drop the roll folder. Black-and-white rolls go straight to Stamp."
 
     @Published var roll = ""
@@ -661,7 +693,7 @@ final class PositivesModel: ObservableObject {
         let key = currentKey
         busy = "Checking (nothing is moved)…"
         checkedKey = nil; pending = 0; moved = false
-        let r = await Tool.run(args)
+        let r = await Tool.run(args, progress: downloadNotice())
         busy = nil
         guard key == currentKey else { return }   // inputs changed while it ran
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
@@ -685,7 +717,7 @@ final class PositivesModel: ObservableObject {
     func move() async {
         guard canMove else { return }
         busy = "Moving…"
-        let r = await Tool.run(args + ["--write"])
+        let r = await Tool.run(args + ["--write"], progress: downloadNotice())
         busy = nil
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
         moved = true
@@ -760,7 +792,7 @@ struct PositivesView: View {
 // MARK: - Contact sheet
 
 @MainActor
-final class SheetModel: ObservableObject {
+final class SheetModel: ObservableObject, BusyModel {
     @Published var roll = ""
     @Published var subtitle = ""
     @Published var folder: String?
@@ -794,7 +826,7 @@ final class SheetModel: ObservableObject {
         var args = ["sheet", rollID, "--no-open"]
         if !subtitle.trimmingCharacters(in: .whitespaces).isEmpty { args += ["--subtitle", subtitle] }
         if replace { args.append("--force") }
-        let r = await Tool.run(args)
+        let r = await Tool.run(args, progress: downloadNotice())
         busy = nil
         canReplace = false
         if r.status == 0, let path = firstMatch(#"^Wrote (.+\.pdf)$"#, in: r.out) {
@@ -860,6 +892,170 @@ struct SheetView: View {
         .confirmationDialog("Replace the existing \(m.rollID).pdf?", isPresented: $confirmReplace.value) {
             Button("Replace", role: .destructive) { Task { await m.make(replace: true) } }
         } message: { Text("The old sheet is overwritten.") }
+    }
+}
+
+// MARK: - Fill
+
+/// Old rolls that are already in Lightroom: `filmstamp fill` adds the tags their files lack and
+/// never overwrites. The dry run runs by itself, and Write is enabled only after it passed for
+/// exactly this roll and folder. There is no --force.
+@MainActor
+final class FillModel: ObservableObject, BusyModel {
+    nonisolated static let hint = "Rolls already in Lightroom: type a roll number like R1, or drop the roll folder. New rolls go to Stamp."
+
+    @Published var roll = ""
+    @Published var folder: String?
+    @Published var busy: String?
+    @Published var message: (kind: Banner.Kind, text: String) = (.info, FillModel.hint)
+    @Published var log = ""
+    /// Files the passed dry run would add tags to.
+    @Published var pending = 0
+    @Published var written = false
+
+    private var checkedKey: String?
+    private var overrideRoll: String?
+    private var task: Task<Void, Never>?
+
+    var rollID: String { roll.trimmingCharacters(in: .whitespaces).uppercased() }
+    var currentKey: String { "\(rollID)|\(folder ?? "")" }
+    var canWrite: Bool { busy == nil && folder != nil && checkedKey == currentKey && pending > 0 && !written }
+
+    func rollEdited() {
+        // A dropped folder sets the roll programmatically and has already started its check.
+        if rollID == overrideRoll { return }
+        overrideRoll = nil
+        folder = nil
+        reset()
+        task?.cancel()
+        guard isShorthand(rollID) else { return }
+        task = Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if Task.isCancelled { return }
+            let asked = rollID
+            let r = await resolveRoll(asked)
+            if Task.isCancelled || asked != rollID { return }   // superseded by a newer roll
+            folder = r?.scanFolder
+            guard folder != nil else {
+                message = (.error, r?.errors.last ?? "Roll folder not found.")
+                return
+            }
+            await check()
+        }
+    }
+
+    func apply(_ d: Dropped) {
+        guard busy == nil else { return }   // a tool run is in flight; ignore the drop
+        task?.cancel()
+        switch d {
+        case .folder(let r, let p):
+            roll = r; overrideRoll = r; folder = p
+            reset()
+            task = Task { await check() }
+        case .export(let r, _):
+            roll = r
+            rollEdited()
+        }
+    }
+
+    private func reset() {
+        checkedKey = nil; pending = 0; written = false; log = ""
+        message = (.info, isShorthand(rollID) ? "Looking for the roll folder…" : Self.hint)
+    }
+
+    private var args: [String] { ["fill", rollID, folder ?? ""] }
+
+    /// The dry run: lists what would be added, writes nothing.
+    func check() async {
+        guard folder != nil, busy == nil else { return }
+        let key = currentKey
+        busy = "Checking (nothing is written)…"
+        checkedKey = nil; pending = 0; written = false
+        let r = await Tool.run(args, progress: downloadNotice())
+        busy = nil
+        guard key == currentKey else { return }   // inputs changed while it ran
+        log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
+        guard r.status == 0 else {
+            let err = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = (.error, err.isEmpty ? "The check failed (exit \(r.status))." : err)
+            return
+        }
+        checkedKey = key
+        pending = Int(firstMatch(#"^(\d+) of \d+ file\(s\) would get additions"#, in: r.out) ?? "") ?? 0
+        message = pending > 0
+            ? (.ok, "\(pending) file(s) would get additions. Check the list, then Write.")
+            : (.info, "Nothing to add.")
+    }
+
+    func write() async {
+        guard canWrite else { return }
+        busy = "Writing and verifying…"
+        let r = await Tool.run(args + ["--write"], progress: downloadNotice())
+        busy = nil
+        log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
+        written = true
+        if r.status == 0, let done = firstMatch(#"^(Added and verified in .+)$"#, in: r.out) {
+            message = (.ok, done)
+        } else {
+            let err = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = (.error, err.isEmpty ? "The fill failed (exit \(r.status))." : err)
+        }
+    }
+}
+
+struct FillView: View {
+    @StateObject private var m = FillModel()
+    @StateObject private var targeted = Local(false)
+    @StateObject private var problems = Local(Tool.problems())
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            EnvironmentBanner(problems: $problems.value)
+            HStack {
+                Text("Roll").font(.headline)
+                TextField("R1", text: $m.roll)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 120)
+                    .onChange(of: m.roll) { m.rollEdited() }
+                    .disabled(m.busy != nil)
+                DropZone(label: "or drop the roll folder here", targeted: $targeted.value)
+                    .onDrop(of: [.fileURL], isTargeted: $targeted.value) { providers in
+                        guard m.busy == nil else { return false }
+                        return loadDroppedURL(providers) { url in if let d = classifyDrop(url) { m.apply(d) } }
+                    }
+            }
+            HStack(spacing: 6) {
+                Image(systemName: m.folder == nil ? "xmark.circle" : "checkmark.circle")
+                    .foregroundStyle(m.folder == nil ? Color.secondary : Color.green)
+                Text("roll folder").foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+                Text(m.folder ?? "—").font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            }
+            if let busy = m.busy { ProgressView(busy).controlSize(.small) }
+            Banner(kind: m.message.kind, text: m.message.text)
+            ScrollView {
+                Text(m.log)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+            HStack {
+                Button(action: { Task { await m.write() } }) {
+                    Label("Write", systemImage: "square.and.pencil").frame(minWidth: 90)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!m.canWrite || !problems.value.isEmpty)
+                .help("Enabled only after a check has passed for exactly this roll")
+                Button("Check again") { Task { await m.check() } }
+                    .disabled(m.busy != nil || m.folder == nil)
+                Spacer()
+                if let f = m.folder {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f)]) }
+                }
+            }
+        }
+        .padding(14)
     }
 }
 
@@ -1040,6 +1236,7 @@ struct RootView: View {
             PositivesView().tabItem { Label("Positives", systemImage: "arrow.up.doc") }.tag("positives")
             StampView().tabItem { Label("Stamp", systemImage: "film") }.tag("stamp")
             SheetView().tabItem { Label("Contact sheet", systemImage: "square.grid.3x3") }.tag("sheet")
+            FillView().tabItem { Label("Fill", systemImage: "tag") }.tag("fill")
             SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag("settings")
         }
     }
