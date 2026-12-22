@@ -166,6 +166,53 @@ func loadLenses() async -> [LensOption] {
     }
 }
 
+/// A typed value in the afilm log the tool cannot read, and what the operator types instead.
+struct BadValue: Identifiable {
+    let frame: Int
+    let kind: String   // "shutter" or "aperture"
+    let found: String
+    var fix = ""
+    var id: String { "\(frame):\(kind)" }
+}
+
+func badValues(in text: String) -> [BadValue] {
+    guard let re = try? NSRegularExpression(pattern: #"Frame (\d+): (shutter speed|aperture) (.+) is not readable\."#) else { return [] }
+    return re.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { m in
+        func group(_ i: Int) -> String { Range(m.range(at: i), in: text).map { String(text[$0]) } ?? "" }
+        guard let frame = Int(group(1)) else { return nil }
+        return BadValue(frame: frame, kind: group(2) == "aperture" ? "aperture" : "shutter", found: group(3))
+    }
+}
+
+/// Saves the typed values into the export. Returns the tool's complaint, or nil when saved.
+func correctExport(_ export: String, _ values: [BadValue]) async -> String? {
+    let r = await Tool.run(["correct", export] + values.map { "\($0.id)=\($0.fix.trimmingCharacters(in: .whitespaces))" })
+    return r.status == 0 ? nil : r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+struct BadValuesForm: View {
+    @Binding var values: [BadValue]
+    let save: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach($values) { $v in
+                HStack {
+                    Text("Frame \(v.frame): \(v.kind == "shutter" ? "shutter speed" : "aperture") is \(v.found). It should be:")
+                    TextField(v.kind == "shutter" ? "1/125" : "f/8", text: $v.fix)
+                        .textFieldStyle(.roundedBorder).frame(width: 90)
+                }
+            }
+            HStack {
+                Button("Save and check again", action: save)
+                    .disabled(values.contains { $0.fix.trimmingCharacters(in: .whitespaces).isEmpty })
+                Text("Saved in the afilm export; the original is kept beside it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 struct CameraOption: Hashable { let key: String; let label: String; let fixedLens: Bool }
 struct FilmOption: Hashable { let key: String; let label: String }
 
@@ -362,6 +409,7 @@ final class StampModel: ObservableObject, BusyModel {
     @Published var lensOptions: [LensOption] = []
     /// The tool found Lightroom-written XMP in the roll folder and refuses to write it.
     @Published var inLightroom = false
+    @Published var bad: [BadValue] = []
 
     private var checkedKey: String?
     private var overrideRoll: String?
@@ -417,6 +465,7 @@ final class StampModel: ObservableObject, BusyModel {
     private func reset() {
         checkOK = false; checkedKey = nil; written = false; outcome = nil; inLightroom = false
         lensFrames = []; lensChoices = [:]
+        bad = []
         reviewURL = nil      // never show a previous roll's review under a new roll
         checkMessage = .info
         checkText = isShorthand(rollID) ? "Looking for the files…" : "Type a roll number like R49, or drop the afilm zip or the roll folder."
@@ -450,6 +499,7 @@ final class StampModel: ObservableObject, BusyModel {
         busy = nil
         guard key == currentKey else { return }   // inputs changed while it ran
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
+        bad = badValues(in: r.err)
         if r.status == 0 {
             checkOK = true
             checkedKey = key
@@ -473,6 +523,15 @@ final class StampModel: ObservableObject, BusyModel {
             checkText = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             if checkText.isEmpty { checkText = "The check failed (exit \(r.status))." }
         }
+    }
+
+    func saveFixes() async {
+        guard busy == nil, let export = exportPath else { return }
+        if let problem = await correctExport(export, bad) {
+            checkMessage = .error; checkText = problem
+            return
+        }
+        await check()
     }
 
     private func showReview(from out: String) {
@@ -544,6 +603,7 @@ struct StampView: View {
             if let busy = m.busy { ProgressView(busy).controlSize(.small) }
             Banner(kind: m.checkMessage, text: m.checkText)
             if !m.lensFrames.isEmpty { lensPicker }
+            if !m.bad.isEmpty { BadValuesForm(values: $m.bad) { Task { await m.saveFixes() } } }
 
             if let url = m.reviewURL {
                 WebPage(url: url, token: m.reviewToken)
@@ -934,6 +994,8 @@ final class FillModel: ObservableObject, BusyModel {
     @Published var written = false
     /// The roll has no afilm export, so camera and film are chosen by hand.
     @Published var manual = false
+    @Published var bad: [BadValue] = []
+    private var export: String?
     @Published var camera = ""
     @Published var film = ""
     @Published var lens = ""
@@ -969,6 +1031,7 @@ final class FillModel: ObservableObject, BusyModel {
                 message = (.error, r?.errors.last ?? "Roll folder not found.")
                 return
             }
+            export = r?.export
             await start(noExport: r?.noExport ?? false)
         }
     }
@@ -983,6 +1046,7 @@ final class FillModel: ObservableObject, BusyModel {
             task = Task {
                 let found = await resolveRoll(r)
                 if Task.isCancelled || r != rollID { return }
+                export = found?.export
                 await start(noExport: found?.noExport ?? false)
             }
         case .export(let r, _):
@@ -994,6 +1058,7 @@ final class FillModel: ObservableObject, BusyModel {
     private func reset() {
         checkedKey = nil; pending = 0; written = false; log = ""
         manual = false; camera = ""; film = ""; lens = ""
+        bad = []; export = nil
         message = (.info, isShorthand(rollID) ? "Looking for the roll folder…" : Self.hint)
     }
 
@@ -1034,6 +1099,7 @@ final class FillModel: ObservableObject, BusyModel {
         busy = nil
         guard key == currentKey else { return }   // inputs changed while it ran
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
+        bad = badValues(in: r.err)
         guard r.status == 0 else {
             let err = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             message = (.error, err.isEmpty ? "The check failed (exit \(r.status))." : err)
@@ -1046,6 +1112,15 @@ final class FillModel: ObservableObject, BusyModel {
         message = pending > 0
             ? (.ok, "\(pending) file(s) would get additions. Check the list, then Write." + dates)
             : (.info, "Nothing missing in these files." + dates)
+    }
+
+    func saveFixes() async {
+        guard busy == nil, let export else { return }
+        if let problem = await correctExport(export, bad) {
+            message = (.error, problem)
+            return
+        }
+        await check()
     }
 
     func write() async {
@@ -1115,6 +1190,7 @@ struct FillView: View {
             }
             if let busy = m.busy { ProgressView(busy).controlSize(.small) }
             Banner(kind: m.message.kind, text: m.message.text)
+            if !m.bad.isEmpty { BadValuesForm(values: $m.bad) { Task { await m.saveFixes() } } }
             ScrollView {
                 Text(m.log)
                     .font(.system(.callout, design: .monospaced))

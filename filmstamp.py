@@ -278,9 +278,72 @@ def filters_in_note(note: str, profile: dict) -> tuple[tuple[str, ...], bool]:
     return tuple(named), settled or bool(named)
 
 
+_CORRECTABLE = {"shutter": ("shutterSpeed", "shutter speed", parse_shutter),
+                "aperture": ("aperture", "aperture", parse_aperture)}
+
+
+def unreadable_values(roll: dict) -> list[str]:
+    """One line per typed value in the log that cannot be read, in frame order."""
+    lines: list[str] = []
+    for key, f in sorted(roll.get("frames", {}).items(), key=lambda item: int(item[0])):
+        for field_name, label, parse in (_CORRECTABLE["aperture"], _CORRECTABLE["shutter"]):
+            raw = _require(f, field_name, f"on frame {key}")
+            try:
+                parse(raw)
+            except FilmstampError:
+                lines.append(f"Frame {key}: {label} {raw!r} is not readable.")
+    return lines
+
+
+def correct_export(export_path: Path, changes: list[str]) -> list[str]:
+    """Apply "<frame>:shutter=1/125" / "<frame>:aperture=f/8" changes to an export. All are
+    checked before anything is written; the first original is kept as "<name>.orig"."""
+    zipped = export_path.suffix.lower() == ".zip"
+    if zipped:
+        with zipfile.ZipFile(export_path) as zf:
+            roll = json.loads(zf.read("data.json").decode("utf-8"))
+    else:
+        roll = json.loads(export_path.read_text(encoding="utf-8"))
+
+    done: list[str] = []
+    for change in changes:
+        match = re.match(r"^(\d+):(shutter|aperture)=(.+)$", change.strip())
+        if not match:
+            raise FilmstampError(f"Cannot read the change {change!r}: use <frame>:shutter=1/125 or <frame>:aperture=f/8.")
+        frame, kind, value = match.group(1), match.group(2), match.group(3).strip()
+        if frame not in roll.get("frames", {}):
+            raise FilmstampError(f"The export has no frame {frame}.")
+        field_name, label, parse = _CORRECTABLE[kind]
+        if kind == "aperture" and not value.startswith("f/"):
+            value = f"f/{value}"
+        parse(value)
+        done.append(f"Frame {frame}: {label} {roll['frames'][frame].get(field_name)!r} -> {value!r}")
+        roll["frames"][frame][field_name] = value
+
+    data = json.dumps(roll, indent=2, ensure_ascii=False).encode("utf-8")
+    backup = export_path.with_name(export_path.name + ".orig")
+    if not backup.exists():
+        shutil.copy2(export_path, backup)
+    tmp = _temp_sibling(export_path)
+    if zipped:
+        with zipfile.ZipFile(export_path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                dst.writestr(info, data if info.filename == "data.json" else src.read(info))
+    else:
+        tmp.write_bytes(data)
+    os.replace(tmp, export_path)
+    return done
+
+
 def load_frames(roll: dict, profile: dict | None = None) -> list[FrameSource]:
     """With a profile, each frame's filter is read from its note, else from a lens field
     naming a filter. Such a lens field is never a lens."""
+    unreadable = unreadable_values(roll)
+    if unreadable:
+        raise FilmstampError(
+            "\n".join(unreadable) + "\nCorrect them in the export: filmstamp correct R## "
+            "<frame>:shutter=1/125 <frame>:aperture=f/5.6"
+        )
     sources = []
     for key, f in roll.get("frames", {}).items():
         loc = f.get("location")
@@ -3502,6 +3565,24 @@ def run_lenses(argv: list[str]) -> int:
     return 0
 
 
+def run_correct(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="filmstamp correct", description="Fix a typo in an afilm export.")
+    parser.add_argument("roll", help="roll shorthand like 'R49', or the afilm export (.zip / data.json)")
+    parser.add_argument("changes", nargs="+", metavar="FRAME:shutter|aperture=VALUE")
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    args = parser.parse_args(argv)
+    export_path = Path(args.roll)
+    if ROLL_SHORTHAND_RE.match(args.roll):
+        downloads = load_profile(args.profile).get("downloads_dir")
+        if not downloads:
+            raise FilmstampError("Profile is missing required top-level 'downloads_dir'.")
+        export_path = resolve_export_shorthand(args.roll.upper(), Path(downloads).expanduser())
+    for line in correct_export(export_path, args.changes):
+        print(line)
+    print(f"Saved in {export_path.name}; the original is kept as {export_path.name}.orig.")
+    return 0
+
+
 def run_gear(argv: list[str]) -> int:
     """Print, as JSON, the cameras and film stocks a roll with no export can be given."""
     parser = argparse.ArgumentParser(prog="filmstamp gear", description="List the profile's cameras and films.")
@@ -3564,6 +3645,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_fill(argv[1:])
         if argv and argv[0] == "check-profile":
             return run_check_profile(argv[1:])
+        if argv and argv[0] == "correct":
+            return run_correct(argv[1:])
         if argv and argv[0] == "gear":
             return run_gear(argv[1:])
         if argv and argv[0] == "lenses":

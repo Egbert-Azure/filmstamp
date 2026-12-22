@@ -104,6 +104,8 @@ A lens name that is not in the profile is a warning here: the other tags are sti
 
 "Nothing missing" means every tag fill could give already has a value. It does not mean the value is right: a capture date that differs from the log is reported, never changed.
 
+A typo in the log, such as a shutter speed of `1/12t`, stops the run. The app asks for the right value; on the command line use `filmstamp correct R49 1:shutter=1/125`. It is saved in the export, and the original is kept as `.orig`.
+
 A file whose frame is not in the log gets the camera, film stock and your identity, and a lens only from a fixed-lens camera.
 
 A roll with no afilm export can be filled from what you know:

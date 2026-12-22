@@ -2642,3 +2642,49 @@ def test_fill_names_a_new_place_only_when_it_gets_added(tmp_path, capsys):
     assert _fill(export, scan_dir, profile) == 0
     out = capsys.readouterr().out
     assert "Newberg" not in out and "Nothing missing" in out and "--write" not in out
+
+
+# ---------------------------------------------------------------------------
+# Typos in the afilm log: listed together, corrected in the export
+# ---------------------------------------------------------------------------
+
+def _typo_export(tmp_path: Path) -> Path:
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=3)
+    roll["frames"]["1"]["shutterSpeed"] = "1/12t"
+    roll["frames"]["3"]["aperture"] = "f/5 6"
+    export = tmp_path / "R99 typo.zip"
+    with zipfile.ZipFile(export, "w") as zf:
+        zf.writestr("data.json", json.dumps(roll))
+        zf.writestr("1.jpg", b"snap")
+    return export
+
+
+def test_every_unreadable_value_is_listed_at_once(tmp_path):
+    with pytest.raises(fs.FilmstampError) as err:
+        fs.load_frames(fs.load_export(_typo_export(tmp_path))[0])
+    text = str(err.value)
+    assert "Frame 1: shutter speed '1/12t' is not readable." in text
+    assert "Frame 3: aperture 'f/5 6' is not readable." in text
+
+
+def test_correct_rewrites_the_export_and_keeps_the_original(tmp_path):
+    export = _typo_export(tmp_path)
+    original = export.read_bytes()
+    assert fs.main(["correct", str(export), "1:shutter=1/125", "3:aperture=5.6"]) == 0
+    roll = fs.load_export(export)[0]
+    assert roll["frames"]["1"]["shutterSpeed"] == "1/125" and roll["frames"]["3"]["aperture"] == "f/5.6"
+    fs.load_frames(roll)
+    with zipfile.ZipFile(export) as zf:
+        assert zf.read("1.jpg") == b"snap"
+    backup = export.with_name(export.name + ".orig")
+    assert backup.read_bytes() == original
+    assert fs.main(["correct", str(export), "1:shutter=1/250"]) == 0
+    assert backup.read_bytes() == original  # the first original is never replaced
+
+
+@pytest.mark.parametrize("change", ["1:shutter=1/12t", "9:shutter=1/125", "1:iso=400", "shutter=1/125"])
+def test_correct_refuses_a_bad_change_and_touches_nothing(tmp_path, change):
+    export = _typo_export(tmp_path)
+    original = export.read_bytes()
+    assert fs.main(["correct", str(export), "3:aperture=f/8", change]) == 1
+    assert export.read_bytes() == original and len(list(tmp_path.iterdir())) == 1
