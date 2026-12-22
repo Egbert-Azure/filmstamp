@@ -3383,6 +3383,16 @@ def run_fill(argv: list[str]) -> int:
             records, build_warnings, _ = build_frame_records(roll, profile, camera, logged, None, None, fill=True)
             lookup_notices = lookup_where(records, profile)
             lookup_notices += [w for w in build_warnings if "not in [filters]" in w]
+            # A file the log has no frame for still belongs to this roll: it gets what holds
+            # for every frame, and a lens only when the camera cannot take another one.
+            unlogged = {n: p for n, p in by_frame.items() if n not in frame_numbers}
+            if unlogged:
+                lens_key, lens, _ = resolve_lens("", camera, profile) if camera.get("fixed_lens") else ("", {}, False)
+                records = sorted(records + manual_records(unlogged, lens_key, lens), key=lambda r: r.frame_number)
+                lookup_notices.append(
+                    f"frame(s) {', '.join(map(str, sorted(unlogged)))} not in the afilm log: "
+                    "date, exposure and place are left empty."
+                )
             before = read_tags_for_verification(all_files)
         finally:
             if tmpdir is not None:

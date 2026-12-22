@@ -102,6 +102,8 @@ Scan filenames must contain the roll and the frame, for example `R49 001`, `R49-
 
 A lens name that is not in the profile is a warning here: the other tags are still added. A camera with `fixed_lens = true` always gets its `default_lens`.
 
+A file whose frame is not in the log gets the camera, film stock and your identity, and a lens only from a fixed-lens camera.
+
 A roll with no afilm export can be filled from what you know:
 
 ```bash

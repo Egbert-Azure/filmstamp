@@ -2601,3 +2601,20 @@ def test_unreadable_downloads_folder_is_not_no_export(tmp_path, capsys):
         assert "does not allow reading" in capsys.readouterr().err
     finally:
         downloads.chmod(0o755)
+
+
+@pytest.mark.parametrize("camera_name,lens", [("Pentacon", None), ("Zeiss Ikon Ikonta", "Tessar 105mm f/4.5")])
+def test_fill_gives_unlogged_frames_what_is_certain_for_the_roll(tmp_path, capsys, camera_name, lens):
+    scan_dir, export, profile = _audit_setup(tmp_path, n=3)
+    roll = _simple_roll_dict(name="R99 Ilford FP4 ", n_frames=2)
+    roll["cameraName"] = camera_name
+    _write_roll_zip(export, roll)
+    _lightroom_seed(scan_dir)
+    unlogged = sorted(scan_dir.glob("*.tif"))[2]
+    _exiftool("-EXIF:DateTimeOriginal=", "-EXIF:GPSLatitude=", "-EXIF:GPSLongitude=", unlogged)
+    assert _fill(export, scan_dir, profile, "--write") == 0
+    assert "not in the afilm log" in capsys.readouterr().out
+    t = _read(unlogged, "-Model", "-Subject", "-LensModel", *(f"-{n}" for n in _UNKNOWABLE))
+    assert t["Model"] and "Ilford FP4 Plus" in t["Subject"]
+    assert t.get("LensModel") == lens
+    assert not set(_UNKNOWABLE) & set(t)
