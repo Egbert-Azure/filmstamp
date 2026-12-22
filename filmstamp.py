@@ -3196,7 +3196,7 @@ def validate_profile(profile: dict) -> list[str]:
 # ---------------------------------------------------------------------------
 # Back-catalogue fill (phase 2 doc, Part C.2-C.4, C.6) — the ONE command that writes to
 # files Lightroom owns. Additive only: it writes a tag only where the file has none,
-# adds keywords but never removes one, never clears anything, and rejects --force.
+# adds keywords, removes only keywords listed as retired, never clears a tag, and rejects --force.
 # Dry run by default; --write is explicit. Whatever it writes is re-read and checked
 # against a snapshot taken before, so "never overwrites, never clears" is proven per file.
 # ---------------------------------------------------------------------------
@@ -3526,7 +3526,7 @@ def run_fill(argv: list[str]) -> int:
         place = re.match(r"Place '(.+)' is not in", note)
         if place is None or place.group(1) in added_places:
             print(f"NOTE: {note}")
-    print(f"\n{len(items)} of {len(all_files)} file(s) would change.")
+    print(f"\n{len(items)} of {len(all_files)} file(s) would get additions.")
     if not items:
         print("\nNothing missing in these files, so there is nothing to write.")
         return 0
@@ -3555,7 +3555,7 @@ def run_fill(argv: list[str]) -> int:
         return 1
     dropped = sum(1 for _, _, remove in items if remove)
     tail = f"retired keywords removed from {dropped}, nothing else removed" if dropped else "nothing removed"
-    print(f"\nWritten and verified in {len(items)} file(s); no existing value was changed, {tail}.")
+    print(f"\nAdded and verified in {len(items)} file(s); no existing value was changed, {tail}.")
     return 0
 
 

@@ -2391,9 +2391,9 @@ def test_stamp_still_refuses_the_roll_that_fill_accepts(tmp_path):
 
 def test_fill_verification_catches_an_overwrite():
     before = {"Artist": "Someone Else", "Subject": ["Portfolio"]}
-    assert fs.verify_fill({"EXIF:Copyright": "c"}, before, {**before, "Copyright": "c"}) == []
-    assert any("Artist" in m for m in fs.verify_fill({}, before, {"Artist": "Jane Doe", "Subject": ["Portfolio"]}))
-    assert any("lost" in m for m in fs.verify_fill({}, before, {"Artist": "Someone Else", "Subject": []}))
+    assert fs.verify_fill({"EXIF:Copyright": "c"}, {}, before, {**before, "Copyright": "c"}) == []
+    assert any("Artist" in m for m in fs.verify_fill({}, {}, before, {"Artist": "Jane Doe", "Subject": ["Portfolio"]}))
+    assert any("lost" in m for m in fs.verify_fill({}, {}, before, {"Artist": "Someone Else", "Subject": []}))
 
 
 def test_fill_fixed_lens_camera_ignores_the_recorded_lens_name(profile):

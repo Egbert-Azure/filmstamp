@@ -114,11 +114,11 @@ def test_a_forced_restamp_treats_the_parent_levels_as_its_own():
 def test_fill_adds_a_missing_path_but_never_a_second_place():
     keywords = ["~FILM|~Filmstock|Kodak Gold 200"]
     actual = {"Subject": ["Kodak Gold 200", "Seattle"], "HierarchicalSubject": ["~WHERE|USA|Washington|Seattle"]}
-    add, _ = fs.fill_plan(_record(), CAMERA, {}, keywords, "~WHERE", actual, [])
+    add, _, _ = fs.fill_plan(_record(), CAMERA, {}, keywords, "~WHERE", actual, [])
     assert add["XMP-lr:HierarchicalSubject"] == ["~FILM|~Filmstock|Kodak Gold 200"]
 
     actual["HierarchicalSubject"].append("~FILM|~Filmstock|Kodak Gold 200")
-    add, _ = fs.fill_plan(_record(), CAMERA, {}, keywords, "~WHERE", actual, [])
+    add, _, _ = fs.fill_plan(_record(), CAMERA, {}, keywords, "~WHERE", actual, [])
     assert "XMP-lr:HierarchicalSubject" not in add
 
 
