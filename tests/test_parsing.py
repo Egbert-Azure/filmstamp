@@ -2588,3 +2588,16 @@ def test_gear_lists_cameras_and_films(tmp_path, capsys):
     gear = json.loads(capsys.readouterr().out)
     assert {"key": "zeiss ikon ikonta", "label": "Ikonta 521/2", "fixed_lens": True} in gear["cameras"]
     assert {"key": "gp3", "label": "Shanghai GP3 100"} in gear["films"]
+
+
+def test_unreadable_downloads_folder_is_not_no_export(tmp_path, capsys):
+    scan_dir, profile = _manual_setup(tmp_path)
+    downloads = _fake_downloads_dir(tmp_path)
+    downloads.chmod(0)
+    try:
+        assert fs.main(["resolve", "R49", "--profile", profile]) == 0
+        assert json.loads(capsys.readouterr().out)["no_export"] is False
+        assert _fill_manual(profile) == 1
+        assert "does not allow reading" in capsys.readouterr().err
+    finally:
+        downloads.chmod(0o755)

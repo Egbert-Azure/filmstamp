@@ -889,7 +889,22 @@ def default_profile_path() -> Path:
     return here if here.exists() else Path(__file__).resolve().parent / "roll-profile.toml"
 
 
+def require_readable(downloads_dir: Path) -> None:
+    """A folder macOS does not let us list globs as empty, which would read as "no export"."""
+    try:
+        with os.scandir(downloads_dir):
+            pass
+    except FileNotFoundError:
+        pass
+    except PermissionError as exc:
+        raise FilmstampError(
+            f"macOS does not allow reading {downloads_dir}. Allow it under System Settings -> "
+            "Privacy & Security -> Files & Folders -> Filmstamp, then try again."
+        ) from exc
+
+
 def resolve_export_shorthand(shorthand: str, downloads_dir: Path) -> Path:
+    require_readable(downloads_dir)
     # The separator class matters: "R4[ _.]*" must not match "R49 ...".
     pattern = f"{shorthand}[ _.]*.zip"
     candidates = sorted(downloads_dir.glob(pattern))
@@ -2204,7 +2219,10 @@ def has_roll_export(folder: Path | None, folder_roll: str, profile: dict) -> boo
     if folder is not None and any(folder.glob(f"R{folder_roll}.afilm*.zip")):
         return True
     downloads = profile.get("downloads_dir")
-    return bool(downloads) and any(Path(downloads).expanduser().glob(f"R{folder_roll}[ _.]*.zip"))
+    if not downloads:
+        return False
+    require_readable(Path(downloads).expanduser())
+    return any(Path(downloads).expanduser().glob(f"R{folder_roll}[ _.]*.zip"))
 
 
 def read_export_roll(export_path: Path) -> dict:
@@ -3504,7 +3522,10 @@ def run_resolve(argv: list[str]) -> int:
         except FilmstampError as exc:
             result["errors"].append(str(exc))
         folder = Path(result["scan_folder"]) if result["scan_folder"] else None
-        result["no_export"] = not has_roll_export(folder, shorthand[1:], profile)
+        try:
+            result["no_export"] = not has_roll_export(folder, shorthand[1:], profile)
+        except FilmstampError as exc:
+            result["errors"].append(str(exc))
     print(json.dumps(result))
     return 0
 
