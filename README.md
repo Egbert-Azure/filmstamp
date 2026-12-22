@@ -12,6 +12,8 @@ Writes the per-frame data from an afilm roll export into your scanned film TIFFs
 
 ![Fill: dry run listing the tags an older roll is missing](docs/screenshot-fill.png)
 
+![Fill without a log: camera and film chosen by hand](docs/screenshot-fill-manual.png)
+
 ## Why
 
 afilm records aperture, shutter speed, time, GPS, lens and notes for every frame on the phone. The scans carry none of it. Lightroom only shows what is inside the files, so the data has to be matched to the scans and written into them before import. Doing that by hand is slow and easy to get wrong.
@@ -99,6 +101,14 @@ The keyword is then written as `~FILM|~Filmstock|Kodak Gold 200` in `XMP-lr:Hier
 Scan filenames must contain the roll and the frame, for example `R49 001`, `R49-1` or `R49 (1)`.
 
 A lens name that is not in the profile is a warning here: the other tags are still added. A camera with `fixed_lens = true` always gets its `default_lens`.
+
+A roll with no afilm export can be filled from what you know:
+
+```bash
+filmstamp fill R13 --camera pentacon --film "ilford fp4"
+```
+
+Add `--lens biometar-80` if the lens is known; a fixed-lens camera has its own. It adds camera, lens, film stock and your identity, and never a date, exposure or place. It refuses when an export exists. The app shows the same choices on the Fill tab.
 
 Do not run `--write` on a roll that is already in the Lightroom catalog.
 

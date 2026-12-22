@@ -2500,3 +2500,91 @@ def test_dry_runs_show_the_filter_per_frame(tmp_path, capsys):
     assert _fill(export, scan_dir, profile) == 0
     out = capsys.readouterr().out
     assert "[filter: yellow filter]" in out and "[filter: none]" in out
+
+
+# ---------------------------------------------------------------------------
+# Fill without an afilm export (camera and film chosen by hand)
+# ---------------------------------------------------------------------------
+
+_UNKNOWABLE = ("DateTimeOriginal", "CreateDate", "FNumber", "ExposureTime", "ISO", "GPSLatitude",
+               "OffsetTimeOriginal", "Caption-Abstract", "Description")
+
+
+def _manual_setup(tmp_path: Path):
+    scan_dir = _make_shorthand_scan_dir(tmp_path, "R49-8842", n_frames=2)
+    _fake_downloads_dir(tmp_path).mkdir(parents=True)
+    for p in scan_dir.glob("*.tif"):
+        _exiftool("-XMP-dc:Title=Untitled", p)
+    return scan_dir, str(_profile_for(tmp_path))
+
+
+def _fill_manual(profile, *extra, camera="pentacon", film="ilford xp2"):
+    return fs.main(["fill", "R49", "--profile", profile, "--camera", camera, "--film", film, *extra])
+
+
+def test_manual_fill_dry_run_writes_nothing(tmp_path, capsys):
+    scan_dir, profile = _manual_setup(tmp_path)
+    before = {p.name: p.read_bytes() for p in scan_dir.iterdir()}
+    assert _fill_manual(profile) == 0
+    out = capsys.readouterr().out
+    assert "2 of 2 file(s) would get additions" in out and "no afilm export" in out
+    assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == before
+
+
+def test_manual_fill_writes_only_what_was_chosen(tmp_path):
+    scan_dir, profile = _manual_setup(tmp_path)
+    assert _fill_manual(profile, "--write") == 0
+    for p in scan_dir.glob("*.tif"):
+        t = _read(p, "-Make", "-Model", "-SerialNumber", "-Artist", "-Copyright", "-Subject",
+                  "-LensModel", "-FocalLength", *(f"-{n}" for n in _UNKNOWABLE))
+        assert t["Model"] == "Pentacon Six TL" and t["Artist"]
+        assert "Ilford XP2 Super 400" in t["Subject"]
+        assert not set(_UNKNOWABLE) & set(t)
+        assert not {"LensModel", "FocalLength"} & set(t)  # interchangeable lens, none chosen
+
+
+@pytest.mark.parametrize("camera,extra,model", [
+    ("pentacon", ["--lens", "biometar-80"], "Biometar 80mm f/2.8 Zebra"),
+    ("zeiss ikon ikonta", [], "Tessar 105mm f/4.5"),
+])
+def test_manual_fill_lens_is_the_chosen_or_the_fixed_one(tmp_path, camera, extra, model):
+    scan_dir, profile = _manual_setup(tmp_path)
+    assert _fill_manual(profile, "--write", *extra, camera=camera) == 0
+    assert all(_read(p, "-LensModel")["LensModel"] == model for p in scan_dir.glob("*.tif"))
+
+
+@pytest.mark.parametrize("where", ["downloads", "archive"])
+def test_manual_fill_refuses_when_an_export_exists(tmp_path, capsys, where):
+    scan_dir, profile = _manual_setup(tmp_path)
+    target = (_fake_downloads_dir(tmp_path) / "R49 GP3.zip" if where == "downloads"
+              else scan_dir / "R49.afilm.zip")
+    _write_roll_zip(target, _simple_roll_dict())
+    assert _fill_manual(profile, "--write") == 1
+    assert "export" in capsys.readouterr().err
+    assert all("Model" not in _read(p, "-Model") for p in scan_dir.glob("*.tif"))
+
+
+@pytest.mark.parametrize("args", [
+    ["--camera", "pentacon"], ["--film", "gp3"], ["--lens", "biometar-80"],
+    ["--camera", "nope", "--film", "gp3"], ["--camera", "pentacon", "--film", "nope"],
+])
+def test_manual_fill_bad_arguments_stop(tmp_path, args):
+    _, profile = _manual_setup(tmp_path)
+    assert fs.main(["fill", "R49", "--profile", profile, *args]) == 1
+
+
+def test_resolve_says_when_there_is_no_export(tmp_path, capsys):
+    scan_dir, profile = _manual_setup(tmp_path)
+    assert fs.main(["resolve", "R49", "--profile", profile]) == 0
+    assert json.loads(capsys.readouterr().out)["no_export"] is True
+    _write_roll_zip(scan_dir / "R49.afilm.zip", _simple_roll_dict())
+    assert fs.main(["resolve", "R49", "--profile", profile]) == 0
+    assert json.loads(capsys.readouterr().out)["no_export"] is False
+
+
+def test_gear_lists_cameras_and_films(tmp_path, capsys):
+    _, profile = _manual_setup(tmp_path)
+    assert fs.main(["gear", "--profile", profile]) == 0
+    gear = json.loads(capsys.readouterr().out)
+    assert {"key": "zeiss ikon ikonta", "label": "Ikonta 521/2", "fixed_lens": True} in gear["cameras"]
+    assert {"key": "gp3", "label": "Shanghai GP3 100"} in gear["films"]

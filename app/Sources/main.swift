@@ -131,6 +131,7 @@ struct Resolved {
     var roll: String
     var export: String?
     var scanFolder: String?
+    var noExport: Bool
     var errors: [String]
 }
 
@@ -165,6 +166,24 @@ func loadLenses() async -> [LensOption] {
     }
 }
 
+struct CameraOption: Hashable { let key: String; let label: String; let fixedLens: Bool }
+struct FilmOption: Hashable { let key: String; let label: String }
+
+func loadGear() async -> (cameras: [CameraOption], films: [FilmOption]) {
+    let r = await Tool.run(["gear"])
+    guard r.status == 0, let data = r.out.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ([], []) }
+    let cameras = (obj["cameras"] as? [[String: Any]] ?? []).compactMap { row -> CameraOption? in
+        guard let k = row["key"] as? String else { return nil }
+        return CameraOption(key: k, label: row["label"] as? String ?? k, fixedLens: row["fixed_lens"] as? Bool ?? false)
+    }
+    let films = (obj["films"] as? [[String: Any]] ?? []).compactMap { row -> FilmOption? in
+        guard let k = row["key"] as? String else { return nil }
+        return FilmOption(key: k, label: row["label"] as? String ?? k)
+    }
+    return (cameras, films)
+}
+
 func resolveRoll(_ roll: String) async -> Resolved? {
     let r = await Tool.run(["resolve", roll])
     guard r.status == 0, let data = r.out.data(using: .utf8),
@@ -173,6 +192,7 @@ func resolveRoll(_ roll: String) async -> Resolved? {
         roll: obj["roll"] as? String ?? roll,
         export: obj["export"] as? String,
         scanFolder: obj["scan_folder"] as? String,
+        noExport: obj["no_export"] as? Bool ?? false,
         errors: obj["errors"] as? [String] ?? []
     )
 }
@@ -912,13 +932,22 @@ final class FillModel: ObservableObject, BusyModel {
     /// Files the passed dry run would add tags to.
     @Published var pending = 0
     @Published var written = false
+    /// The roll has no afilm export, so camera and film are chosen by hand.
+    @Published var manual = false
+    @Published var camera = ""
+    @Published var film = ""
+    @Published var lens = ""
+    @Published var cameras: [CameraOption] = []
+    @Published var films: [FilmOption] = []
+    @Published var lenses: [LensOption] = []
 
     private var checkedKey: String?
     private var overrideRoll: String?
     private var task: Task<Void, Never>?
 
     var rollID: String { roll.trimmingCharacters(in: .whitespaces).uppercased() }
-    var currentKey: String { "\(rollID)|\(folder ?? "")" }
+    var currentKey: String { "\(rollID)|\(folder ?? "")|\(manual ? "\(camera)|\(film)|\(lens)" : "")" }
+    var fixedLens: Bool { cameras.first { $0.key == camera }?.fixedLens ?? false }
     var canWrite: Bool { busy == nil && folder != nil && checkedKey == currentKey && pending > 0 && !written }
 
     func rollEdited() {
@@ -940,7 +969,7 @@ final class FillModel: ObservableObject, BusyModel {
                 message = (.error, r?.errors.last ?? "Roll folder not found.")
                 return
             }
-            await check()
+            await start(noExport: r?.noExport ?? false)
         }
     }
 
@@ -951,7 +980,11 @@ final class FillModel: ObservableObject, BusyModel {
         case .folder(let r, let p):
             roll = r; overrideRoll = r; folder = p
             reset()
-            task = Task { await check() }
+            task = Task {
+                let found = await resolveRoll(r)
+                if Task.isCancelled || r != rollID { return }
+                await start(noExport: found?.noExport ?? false)
+            }
         case .export(let r, _):
             roll = r
             rollEdited()
@@ -960,14 +993,40 @@ final class FillModel: ObservableObject, BusyModel {
 
     private func reset() {
         checkedKey = nil; pending = 0; written = false; log = ""
+        manual = false; camera = ""; film = ""; lens = ""
         message = (.info, isShorthand(rollID) ? "Looking for the roll folder…" : Self.hint)
     }
 
-    private var args: [String] { ["fill", rollID, folder ?? ""] }
+    private var args: [String] {
+        var a = ["fill", rollID, folder ?? ""]
+        if manual {
+            a += ["--camera", camera, "--film", film]
+            if !lens.isEmpty && !fixedLens { a += ["--lens", lens] }
+        }
+        return a
+    }
+
+    private func start(noExport: Bool) async {
+        guard noExport else { await check(); return }
+        let gear = await loadGear()
+        let found = await loadLenses()
+        if Task.isCancelled { return }
+        cameras = gear.cameras; films = gear.films; lenses = found
+        manual = true
+        message = (.info, "No afilm export for \(rollID). Choose camera and film stock to fill what is known.")
+    }
+
+    /// A choice changed: the passed dry run no longer applies.
+    func gearChanged() {
+        guard manual else { return }
+        checkedKey = nil; pending = 0; written = false; log = ""
+        if !camera.isEmpty && !film.isEmpty { task = Task { await check() } }
+    }
 
     /// The dry run: lists what would be added, writes nothing.
     func check() async {
         guard folder != nil, busy == nil else { return }
+        if manual && (camera.isEmpty || film.isEmpty) { return }
         let key = currentKey
         busy = "Checking (nothing is written)…"
         checkedKey = nil; pending = 0; written = false
@@ -1029,6 +1088,28 @@ struct FillView: View {
                     .foregroundStyle(m.folder == nil ? Color.secondary : Color.green)
                 Text("roll folder").foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
                 Text(m.folder ?? "—").font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            }
+            if m.manual {
+                HStack(spacing: 14) {
+                    Picker("Camera", selection: $m.camera) {
+                        Text("Choose…").tag("")
+                        ForEach(m.cameras, id: \.key) { Text($0.label).tag($0.key) }
+                    }
+                    Picker("Film", selection: $m.film) {
+                        Text("Choose…").tag("")
+                        ForEach(m.films, id: \.key) { Text($0.label).tag($0.key) }
+                    }
+                    if !m.fixedLens {
+                        Picker("Lens", selection: $m.lens) {
+                            Text("Not known").tag("")
+                            ForEach(m.lenses, id: \.key) { Text($0.model).tag($0.key) }
+                        }
+                    }
+                }
+                .disabled(m.busy != nil)
+                .onChange(of: m.camera) { m.gearChanged() }
+                .onChange(of: m.film) { m.gearChanged() }
+                .onChange(of: m.lens) { m.gearChanged() }
             }
             if let busy = m.busy { ProgressView(busy).controlSize(.small) }
             Banner(kind: m.message.kind, text: m.message.text)
