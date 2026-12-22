@@ -46,7 +46,7 @@ afilm records aperture, shutter speed, time, GPS, lens and notes for every frame
 git clone <this repo> && cd filmstamp
 python3 -m venv .venv      # Python 3.11 or newer
 .venv/bin/pip install -r requirements.txt
-ln -s "$PWD/filmstamp" ~/bin/filmstamp
+mkdir -p ~/bin && ln -s "$PWD/filmstamp" ~/bin/filmstamp   # ~/bin must be on your PATH
 ```
 
 ![First run: four answers create the settings file](docs/screenshot-setup.png)

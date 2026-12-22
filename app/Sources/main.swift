@@ -35,6 +35,8 @@ private final class Collector: @unchecked Sendable {
     var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
 }
 
+let repoChanged = Notification.Name("filmstamp.repoChanged")
+
 enum Tool {
     static let defaultsKey = "repoPath"
     // A GUI app starts with a bare PATH; the tool needs exiftool (Homebrew) and sips.
@@ -47,7 +49,10 @@ enum Tool {
             return FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Developer/filmstamp")
         }
-        set { UserDefaults.standard.set(newValue.path, forKey: defaultsKey) }
+        set {
+            UserDefaults.standard.set(newValue.path, forKey: defaultsKey)
+            NotificationCenter.default.post(name: repoChanged, object: nil)
+        }
     }
     static var launcher: URL { repo.appendingPathComponent("filmstamp") }
     /// The same file the tool picks: one beside it if present, else the user's own.
@@ -1846,10 +1851,19 @@ struct FilmstampApp: App {
 /// most rolls are black and white and skip Positives.
 struct RootView: View {
     @StateObject private var tab = Local("stamp")
-    @StateObject private var needsSetup = Local(
-        Tool.problems().isEmpty && !FileManager.default.fileExists(atPath: Tool.profile.path))
+    @StateObject private var needsSetup = Local(RootView.settingsMissing)
+    /// The tool is there but there are no settings yet.
+    private static var settingsMissing: Bool {
+        Tool.problems().isEmpty && !FileManager.default.fileExists(atPath: Tool.profile.path)
+    }
     var body: some View {
-        if needsSetup.value { SetupView { needsSetup.value = false } } else { tabs }
+        Group {
+            if needsSetup.value { SetupView { needsSetup.value = false } } else { tabs }
+        }
+        // Locating the tool's folder can be what makes setup possible.
+        .onReceive(NotificationCenter.default.publisher(for: repoChanged)) { _ in
+            needsSetup.value = RootView.settingsMissing
+        }
     }
     private var tabs: some View {
         TabView(selection: $tab.value) {

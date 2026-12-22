@@ -33,5 +33,7 @@ codesign --force --deep --sign - "${BUNDLE}" >/dev/null 2>&1 || echo "note: ad-h
 osascript -e "tell application \"${APP_NAME}\" to quit" >/dev/null 2>&1 || true
 rm -rf "${DEST}" "${HERE}/build"
 cp -R "${BUNDLE}" "${DEST}"
+# The app runs the tool in this folder, wherever the repo was cloned.
+defaults write app.filmstamp repoPath "$(cd "${HERE}/.." && pwd)"
 echo "Done: ${DEST}"
 echo "Run:  open \"${DEST}\""
