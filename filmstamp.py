@@ -64,6 +64,11 @@ def normalize_gear(raw: str) -> str:
 # ---------------------------------------------------------------------------
 
 def load_profile(path: Path) -> dict:
+    if not path.exists():
+        raise FilmstampError(
+            f"No settings file at {path}. Copy roll-profile.example.toml there and edit it, "
+            "or save it from the app's Settings tab."
+        )
     with path.open("rb") as fh:
         return tomllib.load(fh)
 
@@ -946,10 +951,12 @@ def open_in_viewer(path: Path) -> None:
 
 
 def default_profile_path() -> Path:
-    """./roll-profile.toml when there is one, otherwise the profile that lives with the
-    tool — so the command works from any folder without --profile."""
-    here = Path("roll-profile.toml")
-    return here if here.exists() else Path(__file__).resolve().parent / "roll-profile.toml"
+    """A roll-profile.toml in the current folder or beside the tool when there is one (both
+    are ignored by git), otherwise the user's own in ~/.config/filmstamp."""
+    for local in (Path("roll-profile.toml"), Path(__file__).resolve().parent / "roll-profile.toml"):
+        if local.exists():
+            return local
+    return Path.home() / ".config" / "filmstamp" / "roll-profile.toml"
 
 
 def require_readable(downloads_dir: Path) -> None:

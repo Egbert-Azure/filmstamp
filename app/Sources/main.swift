@@ -50,7 +50,13 @@ enum Tool {
         set { UserDefaults.standard.set(newValue.path, forKey: defaultsKey) }
     }
     static var launcher: URL { repo.appendingPathComponent("filmstamp") }
-    static var profile: URL { repo.appendingPathComponent("roll-profile.toml") }
+    /// The same file the tool picks: one beside it if present, else the user's own.
+    static var profile: URL {
+        let local = repo.appendingPathComponent("roll-profile.toml")
+        if FileManager.default.fileExists(atPath: local.path) { return local }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/filmstamp/roll-profile.toml")
+    }
+    static var exampleProfile: URL { repo.appendingPathComponent("roll-profile.example.toml") }
 
     /// What is missing, in words the operator can act on. Empty means ready.
     static func problems() -> [String] {
@@ -76,8 +82,8 @@ enum Tool {
                 let p = Process()
                 p.executableURL = launcher
                 p.arguments = args
-                // The tool looks for ./roll-profile.toml first; pin that to the repo's own, so
-                // the profile never depends on where the app happened to be started.
+                // The tool looks for ./roll-profile.toml first; pin the folder, so the profile
+                // never depends on where the app happened to be started.
                 p.currentDirectoryURL = repo
                 var env = ProcessInfo.processInfo.environment
                 env["PATH"] = searchPath
@@ -1230,6 +1236,13 @@ final class SettingsModel: ObservableObject {
     var dirty: Bool { text != original }
 
     func load() {
+        // No settings yet: start from the example; Save creates the file.
+        if !FileManager.default.fileExists(atPath: Tool.profile.path),
+           let example = try? String(contentsOf: Tool.exampleProfile, encoding: .utf8) {
+            original = ""; text = example
+            message = (.info, "No settings yet. Edit this example, then Save to create \(Tool.profile.path).")
+            return
+        }
         do {
             original = try String(contentsOf: Tool.profile, encoding: .utf8)
             text = original
@@ -1258,11 +1271,16 @@ final class SettingsModel: ObservableObject {
         guard await validate(snapshot) else { return }
         let backup = Tool.profile.appendingPathExtension("bak")
         do {
-            try? FileManager.default.removeItem(at: backup)
-            try FileManager.default.copyItem(at: Tool.profile, to: backup)
+            let files = FileManager.default
+            try files.createDirectory(at: Tool.profile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let existed = files.fileExists(atPath: Tool.profile.path)
+            if existed {
+                try? files.removeItem(at: backup)
+                try files.copyItem(at: Tool.profile, to: backup)
+            }
             try snapshot.write(to: Tool.profile, atomically: true, encoding: .utf8)
             original = snapshot
-            message = (.ok, "Saved. The previous version is kept as roll-profile.toml.bak.")
+            message = (.ok, existed ? "Saved. The previous version is kept as roll-profile.toml.bak." : "Saved.")
         } catch {
             message = (.error, "Could not save: \(error.localizedDescription)")
         }

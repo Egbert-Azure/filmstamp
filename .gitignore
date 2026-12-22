@@ -7,3 +7,10 @@ __pycache__/
 R[0-9]*.pdf
 R[0-9]*.html
 app/build/
+# personal settings, build output and media
+roll-profile.toml
+roll-profile.toml.bak
+dist/
+docs/*.mp4
+docs/*.srt
+docs/filmstamp-youtube-narration.md

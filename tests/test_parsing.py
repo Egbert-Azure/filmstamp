@@ -1752,10 +1752,18 @@ def test_stamper_opens_the_review_page_unless_told_not_to(tmp_path, opened):
     assert opened == []
 
 
-def test_profile_defaults_to_the_one_beside_the_tool_from_any_folder(tmp_path, monkeypatch):
+def test_profile_is_the_users_own_unless_one_is_beside_the_tool(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)  # a folder with no roll-profile.toml
-    assert fs.default_profile_path() == Path(fs.__file__).resolve().parent / "roll-profile.toml"
-    assert fs.default_profile_path().exists()
+    monkeypatch.setattr(fs, "__file__", str(tmp_path / "tool" / "filmstamp.py"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    own = tmp_path / "home" / ".config" / "filmstamp" / "roll-profile.toml"
+    assert fs.default_profile_path() == own
+    with pytest.raises(fs.FilmstampError, match="roll-profile.example.toml"):
+        fs.load_profile(own)
+    beside = tmp_path / "tool" / "roll-profile.toml"  # a local file still wins
+    beside.parent.mkdir()
+    beside.write_text("")
+    assert fs.default_profile_path() == beside
 
 
 def test_launcher_runs_from_any_folder_and_through_a_symlink(tmp_path):
