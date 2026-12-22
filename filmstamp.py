@@ -1830,8 +1830,12 @@ def perform_write(
 # as DCT streams and the text uses PDF's built-in Helvetica, so no dependency is added.
 # ---------------------------------------------------------------------------
 
-# "R7 001", or "R7 (1)" as numbered by a batch rename.
-SHEET_FRAME_RE = re.compile(r"R(\d+)(?:[\s_-]+(\d{3})(?!\d)|[\s_-]*\((\d{1,3})\))")
+# "R7 001", "R7-8", "R7 (1)", or "R7-01 (5)", where 01 is a fixed filler and 5 the frame.
+SHEET_FRAME_RE = re.compile(
+    r"R(\d+)(?:[\s_-]+01\s*\((\d{1,3})\)"
+    r"|[\s_-]+(\d{3}(?!\d)|\d{1,2}(?![\dA-Za-z]))"
+    r"|[\s_-]*\((\d{1,3})\))"
+)
 SHEET_FOLDER_RE = re.compile(r"^R(\d+)(?:-(.+))?$")
 SHEET_EXTENSIONS = (".tif", ".tiff", ".jpg", ".jpeg")
 STRIPS_PER_PAGE = 8  # a 23-frame roll is eight strips and must fit one page
@@ -1847,7 +1851,7 @@ def parse_frame_ref(filename: str) -> tuple[str, int]:
     """(roll number, frame number) from a finished-file name; the frame number may sit
     anywhere in the name, after a title. Zero or several distinct matches is a hard
     error naming the file."""
-    matches = {(int(r), int(a or b)) for r, a, b in SHEET_FRAME_RE.findall(Path(filename).stem)}
+    matches = {(int(r), int(a or b or c)) for r, a, b, c in SHEET_FRAME_RE.findall(Path(filename).stem)}
     if len(matches) != 1:
         raise FilmstampError(
             f"Cannot read a single 'R<roll> <frame>' reference from {filename!r} "

@@ -96,7 +96,7 @@ The keyword is then written as `~FILM|~Filmstock|Kodak Gold 200` in `XMP-lr:Hier
 
 `fill` adds what a finished roll's files lack. It only adds absent tags, only adds keywords, has no `--force`, and checks the evidence before it writes.
 
-Scan filenames must contain the roll and the frame: three digits, as in `R49 001` or `R49-001`, or in parentheses, as in `R49 (1)`.
+Scan filenames must contain the roll and the frame, for example `R49 001`, `R49-1` or `R49 (1)`.
 
 A lens name that is not in the profile is a warning here: the other tags are still added. A camera with `fixed_lens = true` always gets its `default_lens`.
 

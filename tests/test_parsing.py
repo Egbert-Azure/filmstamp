@@ -1548,13 +1548,19 @@ def test_sheet_pages_longer_rolls_continue_on_a_second_page():
         ("Pentacon Six R50 001-positive.tif", ("50", 1)),
         ("Between the Viewer and the View R25 006.jpg", ("25", 6)),
         ("Front Door R7 (1).jpg", ("7", 1)),
+        ("Balcony (R19-8).jpg", ("19", 8)),
+        ("Clouds R35-13.tif", ("35", 13)),
+        ("Pentacon Six R13-01 (12).jpg", ("13", 12)),
+        ("Pentacon Six R13-01.jpg", ("13", 1)),
+        ("Pentacon Six R9 003 (2).jpg", ("9", 3)),
+        ("Untitled R22-014j.jpg", ("22", 14)),
     ],
 )
 def test_parse_frame_ref(name, expected):
     assert fs.parse_frame_ref(name) == expected
 
 
-@pytest.mark.parametrize("name", ["cover.jpg", "R25 006 and R26 007.jpg"])
+@pytest.mark.parametrize("name", ["cover.jpg", "R25 006 and R26 007.jpg", "R3 6x9.jpg", "R3 2024.jpg"])
 def test_parse_frame_ref_ambiguity_is_a_hard_error_naming_the_file(name):
     with pytest.raises(fs.FilmstampError, match=re.escape(name)):
         fs.parse_frame_ref(name)
