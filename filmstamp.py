@@ -3572,6 +3572,147 @@ def run_lenses(argv: list[str]) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# First-run setup: create the settings file, then add gear as the logs name it.
+# Additions are appended as text, so comments and existing entries stay as typed.
+# ---------------------------------------------------------------------------
+
+def _toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def system_timezone() -> str:
+    target = os.path.realpath("/etc/localtime")
+    return target.split("zoneinfo/", 1)[1] if "zoneinfo/" in target else "UTC"
+
+
+def run_setup(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="filmstamp setup", description="Create your settings file.")
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    parser.add_argument("--photos", required=True, help="the folder your scans live under")
+    parser.add_argument("--downloads", required=True, help="where the afilm exports arrive")
+    parser.add_argument("--artist", required=True)
+    parser.add_argument("--copyright", default="")
+    args = parser.parse_args(argv)
+    if args.profile.exists():
+        raise FilmstampError(f"{args.profile} already exists; edit it in Settings.")
+    text = (Path(__file__).resolve().parent / "templates" / "profile-starter.toml").read_text(encoding="utf-8")
+    for name, value in (("SAFETY_ROOT", args.photos), ("DOWNLOADS", args.downloads),
+                        ("TIMEZONE", system_timezone()), ("ARTIST", args.artist),
+                        ("COPYRIGHT", args.copyright)):
+        text = text.replace(f"@{name}@", _toml_string(value))
+    tomllib.loads(text)
+    args.profile.parent.mkdir(parents=True, exist_ok=True)
+    args.profile.write_text(text, encoding="utf-8")
+    print(f"Created {args.profile}")
+    return 0
+
+
+def _append_tables(path: Path, tables: list[tuple[str, str, dict[str, object]]]) -> None:
+    """Append [group."key"] tables; the file is only replaced if the result is valid."""
+    before = path.read_text(encoding="utf-8")
+    text = before.rstrip("\n") + "\n"
+    for group, key, values in tables:
+        text += f"\n[{group}.{_toml_string(key)}]\n"
+        for name, value in values.items():
+            if value in (None, ""):
+                continue
+            if isinstance(value, bool):
+                rendered = "true" if value else "false"
+            elif isinstance(value, str):
+                rendered = _toml_string(value)
+            else:
+                rendered = f"{value:g}"
+            text += f"{name} = {rendered}\n"
+    problems = set(validate_profile(tomllib.loads(text))) - set(validate_profile(tomllib.loads(before)))
+    if problems:
+        raise FilmstampError(" ".join(sorted(problems)))
+    shutil.copy2(path, path.with_name(path.name + ".bak"))
+    tmp = _temp_sibling(path)
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _lens_values(model: str, make: str, focal: float | None, serial: str) -> dict[str, object]:
+    return {"make": make, "model": model, "focal_length_mm": focal, "lens_serial": serial}
+
+
+def _existing(entries: dict, name: str) -> str | None:
+    return next((k for k in entries if normalize_gear(k) == normalize_gear(name)), None)
+
+
+def run_add_camera(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="filmstamp add-camera", description="Add a camera to your settings.")
+    parser.add_argument("name", help="the camera name as the afilm log has it")
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    parser.add_argument("--make", required=True)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--film-format", required=True, help=", ".join(FRAMES_PER_STRIP))
+    parser.add_argument("--body-serial", default="")
+    parser.add_argument("--fixed-lens", action="store_true", help="the lens cannot be changed")
+    parser.add_argument("--lens-model", default="", help="its lens, or the one usually on it")
+    parser.add_argument("--lens-make", default="")
+    parser.add_argument("--focal-length", type=float, default=None)
+    parser.add_argument("--lens-serial", default="")
+    args = parser.parse_args(argv)
+    profile = load_profile(args.profile)
+    key = normalize_gear(args.name)
+    if not key:
+        raise FilmstampError("The camera name is empty.")
+    if _existing(profile.get("cameras", {}), key):
+        raise FilmstampError(f"Camera {args.name!r} is already in your settings.")
+    if args.fixed_lens and not args.lens_model:
+        raise FilmstampError("A fixed-lens camera needs its lens (--lens-model).")
+    tables: list[tuple[str, str, dict[str, object]]] = []
+    camera: dict[str, object] = {
+        "make": args.make, "model": args.model, "film_format": args.film_format,
+        "body_serial": args.body_serial,
+    }
+    if args.lens_model:
+        lens_key = _existing(profile.get("lenses", {}), args.lens_model)
+        if lens_key is None:
+            lens_key = normalize_gear(args.lens_model)
+            tables.append(("lenses", lens_key, _lens_values(
+                args.lens_model, args.lens_make, args.focal_length, args.lens_serial)))
+        camera["default_lens"] = lens_key
+    if args.fixed_lens:
+        camera["fixed_lens"] = True
+    tables.append(("cameras", key, camera))
+    _append_tables(args.profile, tables)
+    print(f"Added camera {args.model} as {key!r}.")
+    return 0
+
+
+def run_add_lens(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="filmstamp add-lens", description="Add a lens to your settings.")
+    parser.add_argument("name", help="the lens name as the afilm log has it")
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    parser.add_argument("--same-as", default="", help="another spelling of a lens you already have")
+    parser.add_argument("--model", default="")
+    parser.add_argument("--make", default="")
+    parser.add_argument("--focal-length", type=float, default=None)
+    parser.add_argument("--lens-serial", default="")
+    args = parser.parse_args(argv)
+    lenses = load_profile(args.profile).get("lenses", {})
+    key = normalize_gear(args.name)
+    if not key:
+        raise FilmstampError("The lens name is empty.")
+    if _existing(lenses, key):
+        raise FilmstampError(f"Lens {args.name!r} is already in your settings.")
+    if args.same_as:
+        target = _existing(lenses, args.same_as)
+        if target is None:
+            raise FilmstampError(f"There is no lens {args.same_as!r} to point to.")
+        values: dict[str, object] = {"alias_of": target}
+    elif args.model:
+        values = _lens_values(args.model, args.make, args.focal_length, args.lens_serial)
+    else:
+        raise FilmstampError("Give the lens a --model, or say it is --same-as one you have.")
+    _append_tables(args.profile, [("lenses", key, values)])
+    print(f"Added lens {key!r}.")
+    return 0
+
+
 def run_correct(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="filmstamp correct", description="Fix a typo in an afilm export.")
     parser.add_argument("roll", help="roll shorthand like 'R49', or the afilm export (.zip / data.json)")
@@ -3652,6 +3793,12 @@ def main(argv: list[str] | None = None) -> int:
             return run_fill(argv[1:])
         if argv and argv[0] == "check-profile":
             return run_check_profile(argv[1:])
+        if argv and argv[0] == "setup":
+            return run_setup(argv[1:])
+        if argv and argv[0] == "add-camera":
+            return run_add_camera(argv[1:])
+        if argv and argv[0] == "add-lens":
+            return run_add_lens(argv[1:])
         if argv and argv[0] == "correct":
             return run_correct(argv[1:])
         if argv and argv[0] == "gear":

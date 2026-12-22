@@ -219,6 +219,191 @@ struct BadValuesForm: View {
     }
 }
 
+// MARK: - First run, and gear a log names that the settings do not have
+
+struct UnknownGear: Equatable {
+    enum Kind { case camera, lens }
+    let kind: Kind
+    let name: String   // as the afilm log has it
+}
+
+func unknownGear(in text: String) -> UnknownGear? {
+    let patterns: [(UnknownGear.Kind, String)] = [
+        (.camera, #"Unresolved camera ['"](.*)['"] \(normalised"#),
+        (.lens, #"Unresolved lens ['"](.*)['"] \(normalised"#),
+        (.lens, #"unknown lens ['"](.*)['"]; lens tags not written"#),
+    ]
+    for (kind, pattern) in patterns {
+        if let name = firstMatch(pattern, in: text) { return UnknownGear(kind: kind, name: name) }
+    }
+    return nil
+}
+
+@MainActor
+final class GearFormModel: ObservableObject {
+    @Published var make = ""
+    @Published var model = ""
+    @Published var format = "6x6"
+    @Published var bodySerial = ""
+    @Published var fixedLens = false
+    @Published var lensModel = ""
+    @Published var lensMake = ""
+    @Published var focal = ""
+    @Published var lensSerial = ""
+    @Published var sameAs = ""
+    @Published var lenses: [LensOption] = []
+    @Published var problem = ""
+    @Published var busy = false
+
+    /// The options that are filled in.
+    private func options(_ pairs: [(String, String)]) -> [String] {
+        pairs.flatMap { flag, value -> [String] in
+            let v = value.trimmingCharacters(in: .whitespaces)
+            return v.isEmpty ? [] : [flag, v]
+        }
+    }
+
+    func save(_ gear: UnknownGear) async -> Bool {
+        busy = true; defer { busy = false }
+        let lensDetails = [("--lens-serial", lensSerial)]
+        var args: [String]
+        switch gear.kind {
+        case .camera:
+            args = ["add-camera", gear.name] + options([
+                ("--make", make), ("--model", model), ("--film-format", format), ("--body-serial", bodySerial),
+                ("--lens-model", lensModel), ("--lens-make", lensMake), ("--focal-length", focal)] + lensDetails)
+            if fixedLens { args.append("--fixed-lens") }
+        case .lens:
+            args = ["add-lens", gear.name] + (sameAs.isEmpty
+                ? options([("--model", lensModel), ("--make", lensMake), ("--focal-length", focal)] + lensDetails)
+                : ["--same-as", sameAs])
+        }
+        let r = await Tool.run(args)
+        problem = r.status == 0 ? "" : r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.status == 0
+    }
+}
+
+struct GearForm: View {
+    let gear: UnknownGear
+    let added: () -> Void
+    @StateObject private var m = GearFormModel()
+
+    private var ready: Bool {
+        switch gear.kind {
+        case .camera: return !m.make.isEmpty && !m.model.isEmpty && (!m.fixedLens || !m.lensModel.isEmpty)
+        case .lens: return !m.sameAs.isEmpty || !m.lensModel.isEmpty
+        }
+    }
+
+    private func field(_ label: String, _ text: Binding<String>, _ hint: String, width: CGFloat = 170) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+            TextField(hint, text: text).textFieldStyle(.roundedBorder).frame(width: width)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(gear.kind == .camera ? "New camera “\(gear.name)” in the log" : "New lens “\(gear.name)” in the log")
+                .font(.headline)
+            if gear.kind == .camera {
+                HStack {
+                    field("Make", $m.make, "Zeiss Ikon")
+                    field("Model", $m.model, "Ikonta 521/2")
+                    Picker("Film format", selection: $m.format) {
+                        ForEach(["6x4.5", "6x6", "6x7", "6x9"], id: \.self) { Text($0).tag($0) }
+                    }.frame(width: 190)
+                }
+                HStack {
+                    field("Body serial", $m.bodySerial, "optional", width: 120)
+                    Toggle("The lens cannot be changed", isOn: $m.fixedLens)
+                }
+            } else if !m.lenses.isEmpty {
+                Picker("Another spelling of", selection: $m.sameAs) {
+                    Text("No, it is a new lens").tag("")
+                    ForEach(m.lenses, id: \.key) { Text($0.model).tag($0.key) }
+                }.frame(width: 420)
+            }
+            if gear.kind == .camera || m.sameAs.isEmpty {
+                HStack {
+                    field(gear.kind == .lens ? "Lens" : m.fixedLens ? "Its lens" : "Usual lens",
+                          $m.lensModel, "Tessar 105mm f/4.5", width: 200)
+                    field("Maker", $m.lensMake, "optional", width: 130)
+                    field("mm", $m.focal, "105", width: 60)
+                    field("Serial", $m.lensSerial, "optional", width: 100)
+                }
+            }
+            HStack {
+                Button("Add and check again") { Task { if await m.save(gear) { added() } } }
+                    .disabled(!ready || m.busy)
+                Text("Added to your settings file.").font(.caption).foregroundStyle(.secondary)
+            }
+            if !m.problem.isEmpty { Banner(kind: .error, text: m.problem) }
+        }
+        .task { m.lenses = await loadLenses() }
+    }
+}
+
+@MainActor
+final class SetupModel: ObservableObject {
+    @Published var photos = ""
+    @Published var downloads = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads").path
+    @Published var artist = NSFullUserName()
+    @Published var copyright = "© \(Calendar.current.component(.year, from: Date())) \(NSFullUserName())"
+    @Published var problem = ""
+
+    func choose(_ path: ReferenceWritableKeyPath<SetupModel, String>) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        if panel.runModal() == .OK, let url = panel.url { self[keyPath: path] = url.path }
+    }
+
+    func create() async -> Bool {
+        let r = await Tool.run(["setup", "--photos", photos, "--downloads", downloads,
+                                "--artist", artist, "--copyright", copyright])
+        problem = r.status == 0 ? "" : r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.status == 0
+    }
+}
+
+struct SetupView: View {
+    let done: () -> Void
+    @StateObject private var m = SetupModel()
+
+    private func folder(_ label: String, _ path: ReferenceWritableKeyPath<SetupModel, String>, _ value: String) -> some View {
+        HStack {
+            Text(label).frame(width: 130, alignment: .leading)
+            Button("Choose…") { m.choose(path) }
+            Text(value.isEmpty ? "not chosen" : value).font(.system(.callout, design: .monospaced))
+                .foregroundStyle(value.isEmpty ? Color.secondary : Color.primary).lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Set up filmstamp").font(.title2.bold())
+            Text("Four answers, once. Cameras and lenses are asked for when a roll first names them.")
+                .foregroundStyle(.secondary)
+            folder("Scans folder", \.photos, m.photos)
+            folder("afilm exports", \.downloads, m.downloads)
+            HStack { Text("Your name").frame(width: 130, alignment: .leading)
+                TextField("", text: $m.artist).textFieldStyle(.roundedBorder).frame(width: 300) }
+            HStack { Text("Copyright").frame(width: 130, alignment: .leading)
+                TextField("", text: $m.copyright).textFieldStyle(.roundedBorder).frame(width: 300) }
+            Button("Create my settings") { Task { if await m.create() { done() } } }
+                .buttonStyle(.borderedProminent)
+                .disabled(m.photos.isEmpty || m.downloads.isEmpty || m.artist.isEmpty)
+            if !m.problem.isEmpty { Banner(kind: .error, text: m.problem) }
+            Text("filmstamp only ever writes to files under the scans folder. Settings are kept in \(Tool.profile.path).")
+                .font(.caption).foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(24)
+    }
+}
+
 struct CameraOption: Hashable { let key: String; let label: String; let fixedLens: Bool }
 struct FilmOption: Hashable { let key: String; let label: String }
 
@@ -416,6 +601,7 @@ final class StampModel: ObservableObject, BusyModel {
     /// The tool found Lightroom-written XMP in the roll folder and refuses to write it.
     @Published var inLightroom = false
     @Published var bad: [BadValue] = []
+    @Published var unknown: UnknownGear?
 
     private var checkedKey: String?
     private var overrideRoll: String?
@@ -471,7 +657,7 @@ final class StampModel: ObservableObject, BusyModel {
     private func reset() {
         checkOK = false; checkedKey = nil; written = false; outcome = nil; inLightroom = false
         lensFrames = []; lensChoices = [:]
-        bad = []
+        bad = []; unknown = nil
         reviewURL = nil      // never show a previous roll's review under a new roll
         checkMessage = .info
         checkText = isShorthand(rollID) ? "Looking for the files…" : "Type a roll number like R49, or drop the afilm zip or the roll folder."
@@ -506,6 +692,7 @@ final class StampModel: ObservableObject, BusyModel {
         guard key == currentKey else { return }   // inputs changed while it ran
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
         bad = badValues(in: r.err)
+        unknown = unknownGear(in: r.err + "\n" + r.out)
         if r.status == 0 {
             checkOK = true
             checkedKey = key
@@ -609,6 +796,7 @@ struct StampView: View {
             if let busy = m.busy { ProgressView(busy).controlSize(.small) }
             Banner(kind: m.checkMessage, text: m.checkText)
             if !m.lensFrames.isEmpty { lensPicker }
+            if let gear = m.unknown { GearForm(gear: gear) { Task { await m.check() } }.id(gear.name) }
             if !m.bad.isEmpty { BadValuesForm(values: $m.bad) { Task { await m.saveFixes() } } }
 
             if let url = m.reviewURL {
@@ -1001,6 +1189,7 @@ final class FillModel: ObservableObject, BusyModel {
     /// The roll has no afilm export, so camera and film are chosen by hand.
     @Published var manual = false
     @Published var bad: [BadValue] = []
+    @Published var unknown: UnknownGear?
     private var export: String?
     @Published var camera = ""
     @Published var film = ""
@@ -1064,7 +1253,7 @@ final class FillModel: ObservableObject, BusyModel {
     private func reset() {
         checkedKey = nil; pending = 0; written = false; log = ""
         manual = false; camera = ""; film = ""; lens = ""
-        bad = []; export = nil
+        bad = []; export = nil; unknown = nil
         message = (.info, isShorthand(rollID) ? "Looking for the roll folder…" : Self.hint)
     }
 
@@ -1106,6 +1295,7 @@ final class FillModel: ObservableObject, BusyModel {
         guard key == currentKey else { return }   // inputs changed while it ran
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
         bad = badValues(in: r.err)
+        unknown = unknownGear(in: r.err + "\n" + r.out)
         guard r.status == 0 else {
             let err = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             message = (.error, err.isEmpty ? "The check failed (exit \(r.status))." : err)
@@ -1196,6 +1386,7 @@ struct FillView: View {
             }
             if let busy = m.busy { ProgressView(busy).controlSize(.small) }
             Banner(kind: m.message.kind, text: m.message.text)
+            if let gear = m.unknown { GearForm(gear: gear) { Task { await m.check() } }.id(gear.name) }
             if !m.bad.isEmpty { BadValuesForm(values: $m.bad) { Task { await m.saveFixes() } } }
             ScrollView {
                 Text(m.log)
@@ -1408,7 +1599,12 @@ struct FilmstampApp: App {
 /// most rolls are black and white and skip Positives.
 struct RootView: View {
     @StateObject private var tab = Local("stamp")
+    @StateObject private var needsSetup = Local(
+        Tool.problems().isEmpty && !FileManager.default.fileExists(atPath: Tool.profile.path))
     var body: some View {
+        if needsSetup.value { SetupView { needsSetup.value = false } } else { tabs }
+    }
+    private var tabs: some View {
         TabView(selection: $tab.value) {
             PositivesView().tabItem { Label("Positives", systemImage: "arrow.up.doc") }.tag("positives")
             StampView().tabItem { Label("Stamp", systemImage: "film") }.tag("stamp")

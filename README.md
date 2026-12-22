@@ -49,13 +49,18 @@ python3 -m venv .venv      # Python 3.11 or newer
 ln -s "$PWD/filmstamp" ~/bin/filmstamp
 ```
 
-Then make your settings file from the example and edit it: your name, your cameras and lenses, film stocks and folders.
+![First run: four answers create the settings file](docs/screenshot-setup.png)
+
+The first time you open the app it asks for your scans folder, the folder the afilm exports arrive in, and your name, and creates your settings file. When a log names a camera or lens it does not know, it shows a small form and adds it.
+
+On the command line:
 
 ```bash
-mkdir -p ~/.config/filmstamp
-cp roll-profile.example.toml ~/.config/filmstamp/roll-profile.toml
-filmstamp check-profile
+filmstamp setup --photos ~/Pictures/Film --downloads ~/Downloads --artist "Jane Doe"
+filmstamp add-camera "Pentacon" --make "VEB Pentacon Dresden" --model "Pentacon Six TL" --film-format 6x6
 ```
+
+`roll-profile.example.toml` shows every option.
 
 It lives outside the repository, so it is never committed. Below, `roll-profile.toml` means this file. If you change the code and push, enable the private-word check with `git config core.hooksPath .githooks` and list the words never to publish in `~/.config/filmstamp/private-words.txt`.
 

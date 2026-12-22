@@ -1,0 +1,93 @@
+# filmstamp settings, created by "filmstamp setup". Cameras and lenses are added as your
+# afilm logs name them; roll-profile.example.toml shows every option.
+schema_version = 1
+
+# Only files under this folder are ever written to
+safety_root = @SAFETY_ROOT@
+
+# Where afilm export zips land; "R49" is looked up here
+downloads_dir = @DOWNLOADS@
+
+[time]
+timezone                 = @TIMEZONE@
+derive_timezone_from_gps = true
+burst_threshold_seconds  = 15
+
+[identity]
+artist    = @ARTIST@
+copyright = @COPYRIGHT@
+
+# matched case-insensitively against the roll name, longest first
+[film_stocks."ilford fp4"]
+name = "Ilford FP4 Plus"
+type = "bw"
+[film_stocks."ilford hp5"]
+name = "Ilford HP5 Plus"
+type = "bw"
+[film_stocks."ilford delta 100"]
+name = "Ilford Delta 100"
+type = "bw"
+[film_stocks."ilford delta 400"]
+name = "Ilford Delta 400"
+type = "bw"
+[film_stocks."ilford xp2"]
+name = "Ilford XP2 Super 400"
+type = "bw"
+[film_stocks."tri-x"]
+name = "Kodak Tri-X 400"
+type = "bw"
+[film_stocks."t-max 100"]
+name = "Kodak T-Max 100"
+type = "bw"
+[film_stocks."t-max 400"]
+name = "Kodak T-Max 400"
+type = "bw"
+[film_stocks."portra 160"]
+name = "Kodak Portra 160"
+type = "colour"
+[film_stocks."portra 400"]
+name = "Kodak Portra 400"
+type = "colour"
+[film_stocks."ektar"]
+name = "Kodak Ektar 100"
+type = "colour"
+[film_stocks."kodak gold"]
+name = "Kodak Gold 200"
+type = "colour"
+[film_stocks.gp3]
+name = "Shanghai GP3 100"
+type = "bw"
+
+[roll_defaults]
+scan_method    = ""
+scan_equipment = ""
+developed_at   = ""
+developer      = ""
+filter         = ""
+
+[filters]
+yellow = { name = "yellow filter" }
+red    = { name = "red filter" }
+cpl    = { name = "CPL filter" }
+
+[keywords]
+emit_film_stock  = true
+emit_film_format = false
+emit_camera      = true
+emit_filter      = true
+extra = []
+
+[where]
+root  = "~WHERE"
+known = []
+
+[where.countries]
+US = "USA"
+CA = "Canada"
+DE = "Germany"
+AT = "Austria"
+CH = "Switzerland"
+GB = "United Kingdom"
+FR = "France"
+IT = "Italy"
+NL = "Netherlands"
