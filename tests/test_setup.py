@@ -54,7 +54,7 @@ def test_add_lens_and_another_spelling_of_it(tmp_path):
 
 @pytest.mark.parametrize("args", [
     ["add-camera", "Pentacon", "--make", "a", "--model", "b", "--film-format", "6x6"],  # exists
-    ["add-camera", "Other", "--make", "a", "--model", "b", "--film-format", "35mm"],    # no sheet layout
+    ["add-camera", "Other", "--make", "a", "--model", "b", "--film-format", "4x5"],     # no sheet layout
     ["add-camera", "Other", "--make", "a", "--model", "b", "--film-format", "6x6", "--fixed-lens"],
     ["add-lens", "New", "--same-as", "nothing"],
     ["add-lens", "New"],

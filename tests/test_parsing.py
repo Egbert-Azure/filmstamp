@@ -1839,13 +1839,13 @@ def test_shipped_profile_validates(profile):
 def test_validate_profile_reports_each_problem():
     bad = {
         "time": {"timezone": "Mars/Olympus"},
-        "cameras": {"x": {"make": "M", "default_lens": "nope", "film_format": "35mm"}},
+        "cameras": {"x": {"make": "M", "default_lens": "nope", "film_format": "4x5"}},
         "lenses": {"a": {"alias_of": "ghost"}, "b": {}},
         "film_stocks": {"s": {}},
     }
     problems = " | ".join(fs.validate_profile(bad))
     for needle in ("safety_root", "Mars/Olympus", "missing model", "default_lens 'nope'",
-                   "35mm", "ghost", "has no model", "no name"):
+                   "4x5", "ghost", "has no model", "no name"):
         assert needle in problems, needle
 
 

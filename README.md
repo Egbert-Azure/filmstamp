@@ -146,7 +146,9 @@ A SwiftUI front end for the same tool, with five tabs: Positives, Stamp, Contact
 - **Positives:** for colour rolls, shown before Stamp. Type a roll number or drop the roll folder and the dry run starts by itself. Move enables only after a dry run passed for exactly that folder and that "Replace existing -positive.tif" setting. Changing either disables it until the next check.
 - **Contact sheet:** makes the PDF for a roll.
 - **Fill:** adds missing tags to older rolls. The dry run starts by itself and Write waits for it.
-- **Settings:** edits and validates `roll-profile.toml`.
+- **Settings:** forms for your folders and name, cameras, lenses, film stocks and filters. **Advanced** edits and validates `roll-profile.toml` itself.
+
+![Settings: a camera in its form](docs/screenshot-settings.png)
 
 ```bash
 ./app/build.sh    # builds and installs /Applications/Filmstamp.app

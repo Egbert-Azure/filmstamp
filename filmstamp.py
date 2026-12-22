@@ -27,6 +27,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, FileSystemLoader
+import tomlkit
 from timezonefinder import TimezoneFinder
 
 NAS_BLOCK_MARKER = "/Photography/RAW Files/"
@@ -1927,7 +1928,7 @@ STRIPS_PER_PAGE = 8  # a 23-frame roll is eight strips and must fit one page
 NORMAL_ROWS = 5  # up to this many strips the cells keep their usual size; more shrink to fit
 
 # Frames the lab cuts per strip, by film format (§B.5).
-FRAMES_PER_STRIP = {"6x4.5": 3, "6x6": 3, "6x7": 2, "6x9": 2}
+FRAMES_PER_STRIP = {"35mm": 6, "6x4.5": 3, "6x6": 3, "6x7": 2, "6x9": 2}
 
 TIER_POSITIVE, TIER_JPG, TIER_TIF = 0, 1, 2
 
@@ -3713,6 +3714,158 @@ def run_add_lens(argv: list[str]) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Settings forms: read and change single entries. tomlkit keeps comments and layout.
+# ---------------------------------------------------------------------------
+
+_SETTINGS_TABLES = {"camera": "cameras", "lens": "lenses", "film": "film_stocks", "filter": "filters"}
+_SETTINGS_FIELDS: dict[str, dict[str, type]] = {
+    "camera": {"make": str, "model": str, "film_format": str, "body_serial": str, "default_lens": str,
+               "fixed_lens": bool, "expected_frames": int, "keyword": str, "film_holder": str},
+    "lens": {"make": str, "model": str, "focal_length_mm": float, "lens_serial": str, "alias_of": str},
+    "film": {"name": str, "type": str},
+    "filter": {"name": str},
+}
+# form field -> (table, or None for the top level, key)
+_GENERAL_FIELDS = {
+    "safety_root": (None, "safety_root"), "downloads_dir": (None, "downloads_dir"),
+    "artist": ("identity", "artist"), "copyright": ("identity", "copyright"),
+    "timezone": ("time", "timezone"),
+}
+
+
+def _as_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
+def run_settings(argv: list[str]) -> int:
+    """Print, as JSON, what the settings forms show. Every value is text."""
+    parser = argparse.ArgumentParser(prog="filmstamp settings")
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    args = parser.parse_args(argv)
+    profile = load_profile(args.profile)
+    general = {name: str((profile.get(table, {}) if table else profile).get(key, ""))
+               for name, (table, key) in _GENERAL_FIELDS.items()}
+    result: dict = {"general": general}
+    for section, table in _SETTINGS_TABLES.items():
+        result[section] = [
+            {"key": key, **{f: _as_text(entry[f]) for f in _SETTINGS_FIELDS[section] if f in entry}}
+            for key, entry in profile.get(table, {}).items()
+        ]
+    print(json.dumps(result))
+    return 0
+
+
+def _typed(field_name: str, kind: type, raw: object) -> object:
+    text = str(raw).strip()
+    if kind is bool:
+        return text.lower() == "true"
+    if kind is str:
+        return text
+    try:
+        number = float(text)
+        if kind is int and number != int(number):
+            raise ValueError
+    except ValueError as exc:
+        raise FilmstampError(f"{field_name.replace('_', ' ')} must be a number, not {text!r}.") from exc
+    return int(number) if number == int(number) else number
+
+
+def _save_settings(path: Path, before: str, document: object) -> None:
+    """Replace the file only when the change brings no new problem; the old one is kept."""
+    text = tomlkit.dumps(document)
+    problems = set(validate_profile(tomllib.loads(text))) - set(validate_profile(tomllib.loads(before)))
+    if problems:
+        raise FilmstampError(" ".join(sorted(problems)))
+    shutil.copy2(path, path.with_name(path.name + ".bak"))
+    tmp = _temp_sibling(path)
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def settings_set(path: Path, section: str, key: str, values: dict) -> None:
+    """Change or add one entry. An empty value removes the field."""
+    load_profile(path)  # a clear message when there is no file
+    before = path.read_text(encoding="utf-8")
+    document = tomlkit.parse(before)
+    known = _GENERAL_FIELDS if section == "general" else _SETTINGS_FIELDS[section]
+    unknown = sorted(set(values) - set(known))
+    if unknown:
+        raise FilmstampError(f"Unknown setting(s): {', '.join(unknown)}.")
+    if section == "general":
+        for name, raw in values.items():
+            table, field_name = _GENERAL_FIELDS[name]
+            if table and table not in document:
+                document[table] = tomlkit.table()
+            (document[table] if table else document)[field_name] = str(raw).strip()
+    else:
+        name = _SETTINGS_TABLES[section]
+        if name not in document:
+            document[name] = tomlkit.table(True)
+        entries = document[name]
+        entry_key = key if key in entries else normalize_gear(key)
+        if not entry_key:
+            raise FilmstampError("Give the entry a name.")
+        new = entry_key not in entries
+        entry = tomlkit.inline_table() if new and section == "filter" else (tomlkit.table() if new else entries[entry_key])
+        for field_name, raw in values.items():
+            value = _typed(field_name, known[field_name], raw) if str(raw).strip() else ""
+            if value == "" or (value is False and field_name not in entry):
+                entry.pop(field_name, None)
+            elif field_name not in entry or entry[field_name] != value:
+                entry[field_name] = value
+        if new:
+            entries[entry_key] = entry
+        if section in ("film", "filter") and not entry.get("name"):
+            raise FilmstampError("A name is needed.")
+    _save_settings(path, before, document)
+
+
+def settings_remove(path: Path, section: str, key: str) -> None:
+    profile = load_profile(path)
+    table = _SETTINGS_TABLES[section]
+    if key not in profile.get(table, {}):
+        raise FilmstampError(f"There is no {section} {key!r}.")
+    if section == "lens":
+        users = [c.get("model", k) for k, c in profile.get("cameras", {}).items() if c.get("default_lens") == key]
+        users += [k for k, v in profile.get("lenses", {}).items() if v.get("alias_of") == key]
+        if users:
+            raise FilmstampError(f"Lens {key!r} is still used by: {', '.join(users)}.")
+    if section == "filter":
+        name = profile["filters"][key].get("name")
+        if name and profile.get("roll_defaults", {}).get("filter") == name:
+            raise FilmstampError(f"{name!r} is the default filter in [roll_defaults].")
+    before = path.read_text(encoding="utf-8")
+    document = tomlkit.parse(before)
+    del document[table][key]
+    _save_settings(path, before, document)
+
+
+def run_settings_set(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="filmstamp settings-set")
+    parser.add_argument("section", choices=["general", *_SETTINGS_TABLES])
+    parser.add_argument("key")
+    parser.add_argument("values", help="a JSON object of field to text")
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    args = parser.parse_args(argv)
+    settings_set(args.profile, args.section, args.key, json.loads(args.values))
+    print("Saved.")
+    return 0
+
+
+def run_settings_remove(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="filmstamp settings-remove")
+    parser.add_argument("section", choices=list(_SETTINGS_TABLES))
+    parser.add_argument("key")
+    parser.add_argument("--profile", type=Path, default=default_profile_path())
+    args = parser.parse_args(argv)
+    settings_remove(args.profile, args.section, args.key)
+    print("Removed.")
+    return 0
+
+
 def run_correct(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="filmstamp correct", description="Fix a typo in an afilm export.")
     parser.add_argument("roll", help="roll shorthand like 'R49', or the afilm export (.zip / data.json)")
@@ -3793,6 +3946,12 @@ def main(argv: list[str] | None = None) -> int:
             return run_fill(argv[1:])
         if argv and argv[0] == "check-profile":
             return run_check_profile(argv[1:])
+        if argv and argv[0] == "settings":
+            return run_settings(argv[1:])
+        if argv and argv[0] == "settings-set":
+            return run_settings_set(argv[1:])
+        if argv and argv[0] == "settings-remove":
+            return run_settings_remove(argv[1:])
         if argv and argv[0] == "setup":
             return run_setup(argv[1:])
         if argv and argv[0] == "add-camera":

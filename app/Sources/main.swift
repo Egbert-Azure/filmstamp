@@ -312,7 +312,7 @@ struct GearForm: View {
                     field("Make", $m.make, "Zeiss Ikon")
                     field("Model", $m.model, "Ikonta 521/2")
                     Picker("Film format", selection: $m.format) {
-                        ForEach(["6x4.5", "6x6", "6x7", "6x9"], id: \.self) { Text($0).tag($0) }
+                        ForEach(filmFormats, id: \.self) { Text($0).tag($0) }
                     }.frame(width: 190)
                 }
                 HStack {
@@ -1478,7 +1478,7 @@ final class SettingsModel: ObservableObject {
     }
 }
 
-struct SettingsView: View {
+struct ProfileFileView: View {
     @StateObject private var m = SettingsModel()
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1498,8 +1498,255 @@ struct SettingsView: View {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Tool.profile]) }
             }
         }
-        .padding(14)
         .onAppear { if !m.dirty { m.load() } }   // never discard unsaved edits on a tab switch
+    }
+}
+
+// MARK: - Settings forms
+
+let filmFormats = ["35mm", "6x4.5", "6x6", "6x7", "6x9"]
+
+struct FieldSpec {
+    enum Kind { case text, number, toggle, folder, format, filmType, lens }
+    let name: String
+    let label: String
+    var kind: Kind = .text
+    var hint = ""
+}
+
+enum SettingsSection: String, CaseIterable {
+    case general, camera, lens, film, filter, advanced
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .camera: return "Cameras"
+        case .lens: return "Lenses"
+        case .film: return "Film stocks"
+        case .filter: return "Filters"
+        case .advanced: return "Advanced"
+        }
+    }
+
+    var fields: [FieldSpec] {
+        switch self {
+        case .general: return [
+            FieldSpec(name: "safety_root", label: "Scans folder", kind: .folder),
+            FieldSpec(name: "downloads_dir", label: "afilm exports", kind: .folder),
+            FieldSpec(name: "artist", label: "Your name"),
+            FieldSpec(name: "copyright", label: "Copyright"),
+            FieldSpec(name: "timezone", label: "Time zone", hint: "Europe/Berlin")]
+        case .camera: return [
+            FieldSpec(name: "make", label: "Make"),
+            FieldSpec(name: "model", label: "Model"),
+            FieldSpec(name: "film_format", label: "Film format", kind: .format),
+            FieldSpec(name: "body_serial", label: "Body serial", hint: "optional"),
+            FieldSpec(name: "default_lens", label: "Usual lens", kind: .lens),
+            FieldSpec(name: "fixed_lens", label: "Lens cannot be changed", kind: .toggle),
+            FieldSpec(name: "expected_frames", label: "Frames per roll", kind: .number, hint: "optional"),
+            FieldSpec(name: "keyword", label: "Keyword", hint: "if not the model"),
+            FieldSpec(name: "film_holder", label: "Film holder", hint: "optional")]
+        case .lens: return [
+            FieldSpec(name: "model", label: "Model"),
+            FieldSpec(name: "make", label: "Maker", hint: "optional"),
+            FieldSpec(name: "focal_length_mm", label: "Focal length (mm)", kind: .number, hint: "optional"),
+            FieldSpec(name: "lens_serial", label: "Serial", hint: "optional"),
+            FieldSpec(name: "alias_of", label: "Other spelling of", kind: .lens)]
+        case .film: return [
+            FieldSpec(name: "name", label: "Keyword", hint: "Ilford HP5 Plus"),
+            FieldSpec(name: "type", label: "Type", kind: .filmType)]
+        case .filter: return [FieldSpec(name: "name", label: "Keyword", hint: "orange filter")]
+        case .advanced: return []
+        }
+    }
+
+    /// What the entry's name is for, shown when adding one.
+    var keyHint: String {
+        switch self {
+        case .camera: return "Name in the afilm log"
+        case .lens: return "Name in the afilm log"
+        case .film: return "Text in the roll name"
+        default: return "Short name"
+        }
+    }
+}
+
+@MainActor
+final class FormsModel: ObservableObject {
+    @Published var section = SettingsSection.general
+    @Published var entries: [SettingsSection: [[String: String]]] = [:]
+    @Published var values: [String: String] = [:]
+    @Published var key = ""              // of the entry being edited, or typed for a new one
+    @Published var adding = false
+    @Published var editing = false
+    @Published var message: (kind: Banner.Kind, text: String)?
+    @Published var busy = false
+    @Published var removing: [String: String]?   // waiting for the confirmation
+    private var general: [String: String] = [:]
+
+    var lenses: [(key: String, label: String)] {
+        (entries[.lens] ?? []).filter { $0["alias_of"] == nil }
+            .map { ($0["key"] ?? "", $0["model"] ?? $0["key"] ?? "") }
+    }
+
+    func load() async {
+        let r = await Tool.run(["settings"])
+        guard r.status == 0, let data = r.out.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            message = (.error, r.err.trimmingCharacters(in: .whitespacesAndNewlines)); return
+        }
+        general = obj["general"] as? [String: String] ?? [:]
+        for s in [SettingsSection.camera, .lens, .film, .filter] {
+            entries[s] = obj[s.rawValue] as? [[String: String]] ?? []
+        }
+        if section == .general { values = general }
+    }
+
+    func show(_ new: SettingsSection) {
+        section = new; editing = false; adding = false; message = nil
+        values = new == .general ? general : [:]
+    }
+
+    func edit(_ entry: [String: String]) {
+        values = entry; key = entry["key"] ?? ""; adding = false; editing = true; message = nil
+    }
+
+    func add() {
+        values = section == .camera ? ["film_format": "6x6"] : section == .film ? ["type": "bw"] : [:]
+        key = ""; adding = true; editing = true; message = nil
+    }
+
+    func save() async {
+        if adding && (entries[section] ?? []).contains(where: { $0["key"]?.lowercased() == key.lowercased() }) {
+            message = (.error, "There is already an entry with that name."); return
+        }
+        // Every field is sent, so a cleared one is removed from the file.
+        let sent = Dictionary(uniqueKeysWithValues: section.fields.map { ($0.name, values[$0.name] ?? "") })
+        guard let data = try? JSONSerialization.data(withJSONObject: sent),
+              let json = String(data: data, encoding: .utf8) else { return }
+        await run(["settings-set", section.rawValue, key, json], done: "Saved.")
+    }
+
+    func remove(_ entry: [String: String]) async {
+        await run(["settings-remove", section.rawValue, entry["key"] ?? ""], done: "Removed.")
+    }
+
+    private func run(_ args: [String], done: String) async {
+        busy = true; defer { busy = false }
+        let r = await Tool.run(args)
+        guard r.status == 0 else {
+            message = (.error, r.err.trimmingCharacters(in: .whitespacesAndNewlines)); return
+        }
+        editing = false; adding = false
+        await load()
+        message = (.ok, done + " The previous file is kept as roll-profile.toml.bak.")
+    }
+}
+
+struct SettingsView: View {
+    @StateObject private var m = FormsModel()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("", selection: Binding(get: { m.section }, set: { m.show($0) })) {
+                ForEach(SettingsSection.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            if m.section == .advanced {
+                ProfileFileView()
+            } else {
+                if m.section != .general { list }
+                if m.section == .general || m.editing { form }
+                if let msg = m.message { Banner(kind: msg.kind, text: msg.text) }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(14)
+        .task { await m.load() }
+        .confirmationDialog("Remove “\(m.removing?["key"] ?? "")” from your settings?",
+                            isPresented: Binding(get: { m.removing != nil }, set: { if !$0 { m.removing = nil } })) {
+            Button("Remove", role: .destructive) {
+                if let entry = m.removing { Task { await m.remove(entry) } }
+            }
+        }
+        .onChange(of: m.section) { if m.section != .advanced { Task { await m.load() } } }
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(m.entries[m.section] ?? [], id: \.self) { entry in
+                        HStack {
+                            Text(entry["model"] ?? entry["name"] ?? (entry["alias_of"].map { "other spelling of \($0)" } ?? ""))
+                            Text(entry["key"] ?? "").foregroundStyle(.secondary).font(.callout)
+                            Spacer()
+                            Button("Edit") { m.edit(entry) }
+                            Button("Remove", role: .destructive) { m.removing = entry }
+                        }
+                        .padding(.vertical, 3).padding(.horizontal, 8).disabled(m.busy)
+                        Divider()
+                    }
+                }
+            }
+            .frame(maxHeight: m.editing ? 180 : .infinity)
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+            Button("Add…") { m.add() }.disabled(m.busy)
+        }
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if m.section != .general {
+                if m.adding {
+                    row(m.section.keyHint) { TextField("", text: $m.key).textFieldStyle(.roundedBorder).frame(width: 300) }
+                } else {
+                    Text("Editing “\(m.key)”").font(.headline)
+                }
+            }
+            ForEach(m.section.fields, id: \.name) { field in
+                row(field.label) { control(field) }
+            }
+            HStack {
+                Button("Save") { Task { await m.save() } }.buttonStyle(.borderedProminent)
+                    .disabled(m.busy || (m.adding && m.key.trimmingCharacters(in: .whitespaces).isEmpty))
+                if m.section != .general { Button("Cancel") { m.editing = false; m.adding = false } }
+            }
+        }
+    }
+
+    private func row<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
+        HStack { Text(label).frame(width: 170, alignment: .leading); content() }
+    }
+
+    @ViewBuilder
+    private func control(_ field: FieldSpec) -> some View {
+        let value = Binding(get: { m.values[field.name] ?? "" }, set: { m.values[field.name] = $0 })
+        switch field.kind {
+        case .text, .number:
+            TextField(field.hint, text: value).textFieldStyle(.roundedBorder).frame(width: field.kind == .number ? 90 : 300)
+        case .toggle:
+            Toggle("", isOn: Binding(get: { value.wrappedValue == "true" }, set: { value.wrappedValue = $0 ? "true" : "false" }))
+                .labelsHidden()
+        case .folder:
+            Button("Choose…") {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                if panel.runModal() == .OK, let url = panel.url { value.wrappedValue = url.path }
+            }
+            Text(value.wrappedValue).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+        case .format:
+            Picker("", selection: value) { ForEach(filmFormats, id: \.self) { Text($0).tag($0) } }
+                .labelsHidden().frame(width: 120, alignment: .leading)
+        case .filmType:
+            Picker("", selection: value) { Text("Black and white").tag("bw"); Text("Colour").tag("colour") }
+                .labelsHidden().frame(width: 180, alignment: .leading)
+        case .lens:
+            Picker("", selection: value) {
+                Text("None").tag("")
+                ForEach(m.lenses, id: \.key) { Text($0.label).tag($0.key) }
+            }.labelsHidden().frame(width: 300, alignment: .leading)
+        }
     }
 }
 
