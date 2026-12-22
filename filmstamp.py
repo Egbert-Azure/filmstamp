@@ -3213,9 +3213,10 @@ def _as_list(v: object) -> list[str]:
 def fill_plan(
     record: FrameRecord, camera: dict, identity: dict, keywords: list[str], where_root: str,
     actual: dict, retired: list[str],
-) -> tuple[dict[str, object], list[str]]:
-    """(tags to add, notes) for one file. Only what the file lacks; empty values (which
-    would clear) and the WeightedFlatSubject clear are never part of a fill."""
+) -> tuple[dict[str, object], dict[str, list[str]], list[str]]:
+    """(tags to add, keywords to remove, notes) for one file. Only what the file lacks is
+    added; empty values (which would clear) and the WeightedFlatSubject clear are never
+    part of a fill. The only thing removed is a keyword listed as retired."""
     tags = build_frame_tags(record, camera, identity, keywords, where_root)
 
     def has(name: str) -> bool:
@@ -3255,16 +3256,19 @@ def fill_plan(
     ]
     if missing_h:
         add["XMP-lr:HierarchicalSubject"] = missing_h
-    for name in retired:
-        if name in have_subject:
-            notes.append(f"retired keyword {name!r} is in the file; remove it in Lightroom (fill never removes)")
-    return add, notes
+    gone = set(retired) - set(keywords)
+    remove = {
+        "XMP-dc:Subject": [k for k in have_subject if k in gone],
+        "IPTC:Keywords": [k for k in have_iptc if k in gone],
+        "XMP-lr:HierarchicalSubject": [h for h in have_h if h.split("|")[-1] in gone],
+    }
+    return add, {t: v for t, v in remove.items() if v}, notes
 
 
-def write_fill_argfile(path: Path, items: list[tuple[Path, dict[str, object]]], values_dir: Path) -> None:
+def write_fill_argfile(path: Path, items: list[tuple[Path, dict, dict]], values_dir: Path) -> None:
     """Scalars are written with `-wm cg` (create only: an existing tag is never overwritten,
     even if the file changed since it was read); list tags are appended with `+<=`.
-    Nothing is ever cleared."""
+    Retired keywords are taken out one by one with `-<=`. No tag is ever cleared."""
     lines: list[str] = []
     n = 0
 
@@ -3275,7 +3279,11 @@ def write_fill_argfile(path: Path, items: list[tuple[Path, dict[str, object]]], 
         vpath.write_text(str(value), encoding="utf-8")
         return vpath
 
-    for scan_path, add in items:
+    for scan_path, add, remove in items:
+        if remove:
+            for t, vs in remove.items():
+                lines += [f"-{t}-<={value_file(v)}" for v in vs]
+            lines += [str(scan_path), "-execute"]
         scalars = {t: v for t, v in add.items() if not isinstance(v, list)}
         lists = {t: v for t, v in add.items() if isinstance(v, list)}
         if scalars:
@@ -3289,8 +3297,10 @@ def write_fill_argfile(path: Path, items: list[tuple[Path, dict[str, object]]], 
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def verify_fill(add: dict[str, object], before: dict, after: dict) -> list[str]:
-    """Nothing the file had may be changed or lost; everything added must be there."""
+def verify_fill(add: dict[str, object], remove: dict[str, list[str]], before: dict, after: dict) -> list[str]:
+    """Nothing the file had may be changed or lost except the retired keywords; everything
+    added must be there."""
+    removed = {t.split(":")[-1]: set(v) for t, v in remove.items()}
     problems: list[str] = []
     list_keys = {"Subject", "Keywords", "HierarchicalSubject"}
     for k, v in before.items():
@@ -3298,11 +3308,15 @@ def verify_fill(add: dict[str, object], before: dict, after: dict) -> list[str]:
             continue
         a = after.get(k)
         if k in list_keys:
-            lost = set(_as_list(v)) - set(_as_list(a))
+            lost = set(_as_list(v)) - set(_as_list(a)) - removed.get(k, set())
             if lost:
                 problems.append(f"{k}: lost {sorted(lost)}")
         elif str(a) != str(v):
             problems.append(f"{k}: changed from {v!r} to {a!r}")
+    for name, values in removed.items():
+        left = values & set(_as_list(after.get(name)))
+        if left:
+            problems.append(f"{name}: not removed {sorted(left)}")
     for tag, value in add.items():
         name = tag.split(":")[-1]
         got = after.get(name)
@@ -3362,8 +3376,8 @@ def manual_records(by_frame: dict[int, list[Path]], lens_key: str, lens: dict) -
 def run_fill(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="filmstamp fill",
-        description="Add the stamped tags a finished roll's files lack. Additive only: never overwrites, "
-        "never clears, only adds keywords. Dry run unless --write.",
+        description="Add the stamped tags a finished roll's files lack. Never overwrites or clears a value; "
+        "the only thing removed is a keyword listed as retired. Dry run unless --write.",
     )
     parser.add_argument("roll", help="roll shorthand like 'R49', or the afilm export (.zip / data.json)")
     parser.add_argument("folder", type=Path, nargs="?", default=None)
@@ -3482,17 +3496,20 @@ def run_fill(argv: list[str]) -> int:
             "If it never was, use `filmstamp R## --write` instead."
         )
 
-    items: list[tuple[Path, dict[str, object]]] = []
+    items: list[tuple[Path, dict, dict]] = []
     print(f"FILL ({'WRITE' if args.write else 'dry run, nothing is written'}) — {roll_name.strip()} — "
           f"{camera.get('model', '?')} — {folder.resolve().name}")
     print(f"Evidence: {len(lr_marked)} file(s) with Lightroom XMP, "
           f"{sum(1 for p in all_files if before.get(p.name, {}).get('Title'))} with a Title.\n")
     for r in records:
         for path in sorted(r.scan_paths):
-            add, notes = fill_plan(r, camera, identity, keywords, where_root, before.get(path.name, {}), retired)
-            if add:
-                items.append((path, add))
+            add, remove, notes = fill_plan(r, camera, identity, keywords, where_root, before.get(path.name, {}), retired)
+            if add or remove:
+                items.append((path, add, remove))
             summary = ", ".join(sorted(t.split(":")[-1] for t in add)) or "nothing missing"
+            old = sorted({k.split("|")[-1] for v in remove.values() for k in v})
+            if old:
+                summary += f"; REMOVE retired keyword {', '.join(map(repr, old))}"
             # Compared to the minute; a differing date is reported, never changed.
             in_file = str(before.get(path.name, {}).get("DateTimeOriginal") or "")[:16]
             logged_date = r.date_time_original[:16]
@@ -3502,14 +3519,14 @@ def run_fill(argv: list[str]) -> int:
             for note in notes:
                 print(f"       note: {note}")
     added_places = {
-        level for _, add in items for h in add.get("XMP-lr:HierarchicalSubject", [])
+        level for _, add, _ in items for h in add.get("XMP-lr:HierarchicalSubject", [])
         if h.startswith(f"{where_root}|") for level in h.split("|")
     }
     for note in lookup_notices:
         place = re.match(r"Place '(.+)' is not in", note)
         if place is None or place.group(1) in added_places:
             print(f"NOTE: {note}")
-    print(f"\n{len(items)} of {len(all_files)} file(s) would get additions.")
+    print(f"\n{len(items)} of {len(all_files)} file(s) would change.")
     if not items:
         print("\nNothing missing in these files, so there is nothing to write.")
         return 0
@@ -3524,10 +3541,10 @@ def run_fill(argv: list[str]) -> int:
             ["exiftool", "-charset", "iptc=UTF8", "-@", str(argfile), "-common_args", "-overwrite_original_in_place"],
             capture_output=True, text=True,
         )
-    after = read_tags_for_verification([p for p, _ in items])
+    after = read_tags_for_verification([p for p, _, _ in items])
     failed = False
-    for path, add in items:
-        problems = verify_fill(add, before.get(path.name, {}), after.get(path.name, {}))
+    for path, add, remove in items:
+        problems = verify_fill(add, remove, before.get(path.name, {}), after.get(path.name, {}))
         if problems:
             failed = True
             print(f"VERIFICATION FAILED {path.name}: {'; '.join(problems)}", file=sys.stderr)
@@ -3536,7 +3553,9 @@ def run_fill(argv: list[str]) -> int:
         print(f"ExifTool reported an error:\n{(proc.stdout + proc.stderr).strip()}", file=sys.stderr)
     if failed:
         return 1
-    print(f"\nAdded and verified in {len(items)} file(s); nothing existing was changed or removed.")
+    dropped = sum(1 for _, _, remove in items if remove)
+    tail = f"retired keywords removed from {dropped}, nothing else removed" if dropped else "nothing removed"
+    print(f"\nWritten and verified in {len(items)} file(s); no existing value was changed, {tail}.")
     return 0
 
 

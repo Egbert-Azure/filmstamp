@@ -2326,7 +2326,7 @@ def test_fill_adds_only_absent_tags_never_overwrites_never_clears(tmp_path, caps
     scan_dir, export, profile = _audit_setup(tmp_path)
     _lightroom_seed(scan_dir)
     assert _fill(export, scan_dir, profile, "--write") == 0
-    assert "nothing existing was changed or removed" in capsys.readouterr().out
+    assert "no existing value was changed" in capsys.readouterr().out
     for p in sorted(scan_dir.glob("*.tif")):
         t = _read(p, "-Title", "-Artist", "-DateTimeOriginal", "-GPSLatitude", "-Subject", "-Keywords",
                   "-Make", "-Model", "-Copyright", "-Marked", "-ISO")
@@ -2336,7 +2336,7 @@ def test_fill_adds_only_absent_tags_never_overwrites_never_clears(tmp_path, caps
         assert t["DateTimeOriginal"] == "2020:01:01 00:00:00"
         assert t["GPSLatitude"] == 10
         # nothing cleared, keywords only added
-        assert "Portfolio" in t["Subject"] and "Ilford FP4 Plus 125" in t["Subject"]
+        assert "Portfolio" in t["Subject"] and "Ilford FP4 Plus 125" not in t["Subject"]   # retired
         assert "Portfolio" in t["Keywords"]
         # what was absent is now there, with the catalog names
         assert "Ilford FP4 Plus" in t["Subject"] and "6x6" in t["Subject"]
@@ -2350,14 +2350,19 @@ def test_fill_adds_only_absent_tags_never_overwrites_never_clears(tmp_path, caps
     assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == snapshot
 
 
-def test_fill_never_removes_a_retired_keyword_but_says_so(tmp_path, capsys):
+def test_fill_removes_only_a_retired_keyword_and_shows_it_first(tmp_path, capsys):
     scan_dir, export, profile = _audit_setup(tmp_path)
     _lightroom_seed(scan_dir)
+    first = sorted(scan_dir.glob("*.tif"))[0]
     capsys.readouterr()
+    assert _fill(export, scan_dir, profile) == 0
+    assert "REMOVE retired keyword 'Ilford FP4 Plus 125'" in capsys.readouterr().out
+    assert "Ilford FP4 Plus 125" in _read(first, "-Subject")["Subject"]   # dry run
     assert _fill(export, scan_dir, profile, "--write") == 0
-    out = capsys.readouterr().out
-    assert "retired keyword 'Ilford FP4 Plus 125' is in the file; remove it in Lightroom" in out
-    assert "Ilford FP4 Plus 125" in _read(sorted(scan_dir.glob("*.tif"))[0], "-Subject")["Subject"]
+    t = _read(first, "-Subject", "-Keywords", "-HierarchicalSubject")
+    for values in t.values():
+        assert "Ilford FP4 Plus 125" not in str(values)
+    assert "Portfolio" in t["Subject"] and "Ilford FP4 Plus" in t["Subject"]
 
 
 def test_fill_rejects_force(tmp_path, capsys):

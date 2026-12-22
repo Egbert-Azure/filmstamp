@@ -60,7 +60,7 @@ Then type `R49` in the app. It first shows what it would do. **Write** only ligh
 
 ## Older rolls
 
-Once a roll is in your Lightroom catalog, use **Fill**, not Stamp. Fill only adds. It never overwrites or removes anything, and it tells you when a date in a file differs from your log.
+Once a roll is in your Lightroom catalog, use **Fill**, not Stamp. Fill adds what is missing and never overwrites a value. The only thing it removes is a keyword you have listed as retired, such as an old film name. It also tells you when a date in a file differs from your log.
 
 ![Fill](docs/screenshot-fill.png)
 
