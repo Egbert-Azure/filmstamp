@@ -760,9 +760,11 @@ final class StampModel: ObservableObject, BusyModel {
         if r.status == 3 {
             // Exit 3: every file was written and verified; only the export archive copy failed.
             outcome = (.warn, "Written and verified — but the export could not be archived. Do not re-stamp; the files are correct.\n" + r.err.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else if r.status == 0, let skipped = firstMatch(#"^Wrote and verified 0 file\(s\); ([1-9]\d*) already stamped"#, in: r.out) {
+            outcome = (.warn, "Nothing was written: all \(skipped) file(s) are already stamped. To replace what is in them, use “Re-stamp files that are already stamped…” below.")
         } else if r.status == 0 {
             let lines = r.out.split(separator: "\n").map(String.init)
-                .filter { $0.hasPrefix("Wrote and verified") || $0.hasPrefix("Archived") || $0.hasPrefix("Already archived") || $0.hasPrefix("Skipped") }
+                .filter { $0.hasPrefix("Wrote and verified") || $0.hasPrefix("Archived") || $0.hasPrefix("Already archived") }
             outcome = (.ok, "Written and verified.\n" + lines.joined(separator: "\n"))
         } else {
             outcome = (.error, "NOT everything was written and verified. Nothing is left unchecked:\n" + r.err)
@@ -828,11 +830,13 @@ struct StampView: View {
                         Text("This replaces metadata that is already in the files, including values edited since. Type the roll number to confirm.")
                             .font(.caption).foregroundStyle(.secondary)
                         HStack {
-                            TextField(m.rollID, text: $forceConfirm.value).textFieldStyle(.roundedBorder).frame(width: 90)
+                            TextField("type \(m.rollID)", text: $forceConfirm.value).textFieldStyle(.roundedBorder).frame(width: 110)
                             Button("Re-stamp (--force)", role: .destructive) {
                                 forceConfirm.value = ""; showForce.value = false
                                 Task { await m.write(force: true) }
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)   // grey would look the same whether or not it can be pressed
                             .disabled(forceConfirm.value.uppercased() != m.rollID || !(m.checkOK) || m.inLightroom || m.busy != nil)
                         }
                     }
