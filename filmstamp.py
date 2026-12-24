@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """filmstamp — pre-import metadata stamper for film log exports (afilm, Exif Notes).
 
-See docs/filmstamp-architecture.md for the full spec.
+docs/how-it-works.md describes what it does.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def _require(d: dict, key: str, context: str) -> object:
 
 
 # ---------------------------------------------------------------------------
-# Normalisation (H3/H4)
+# Normalisation: spacing and case in gear names carry no meaning
 # ---------------------------------------------------------------------------
 
 def normalize_gear(raw: str) -> str:
@@ -188,7 +188,7 @@ def parse_roll_number(name: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Field parsing (§8.1)
+# Field parsing
 # ---------------------------------------------------------------------------
 
 def parse_aperture(raw: str) -> float:
@@ -439,7 +439,7 @@ def load_frames(roll: dict, profile: dict | None = None) -> list[FrameSource]:
 
 
 # ---------------------------------------------------------------------------
-# Timezone resolution (§5.4)
+# Timezone resolution
 # ---------------------------------------------------------------------------
 
 METHOD_LABELS = {
@@ -545,7 +545,7 @@ def format_capture_time(dt_local: datetime, zone: ZoneInfo) -> tuple[str, str, s
 
 
 # ---------------------------------------------------------------------------
-# Frame <-> file mapping (§6)
+# Frame <-> file mapping
 # ---------------------------------------------------------------------------
 
 _FRAME_NUM_RE = re.compile(r"(\d+)(?!.*\d)")
@@ -602,7 +602,7 @@ def build_mapping(
 
     # A frame maps to every file whose parsed frame number matches, not to one — the
     # source scan and the converted positive are the same exposure and both get
-    # identical metadata (§6.2). Multiple files per frame is normal, not an error.
+    # identical metadata. Multiple files per frame is normal, not an error.
     mapping: dict[int, list[Path]] = {}
     for f in files:
         if f.name in overrides:
@@ -622,7 +622,7 @@ def build_mapping(
 
     missing = sorted(frame_set - mapped_set - explained_gaps)
 
-    # §6.2 rule 4, trailing-excess case: files map to frames 1..n but the roll only
+    # Trailing-excess case: files map to frames 1..n but the roll only
     # logs 1..m (m < n) — an under-logged roll, not a data error, PROVIDED every
     # logged frame 1..m already has a file. If any logged frame is still missing
     # (mid-roll gap or otherwise), an unexplained excess above m is left as a hard
@@ -1291,7 +1291,7 @@ def load_export(export_path: Path) -> tuple[dict, Path | None, tempfile.Temporar
 
 
 # ---------------------------------------------------------------------------
-# Safety (§11)
+# Safety
 # ---------------------------------------------------------------------------
 
 def validate_scan_path(scan_folder: Path, safety_root: Path) -> None:
@@ -1591,7 +1591,7 @@ def write_review(out_path: Path, html: str, new_state: str) -> Path | None:
 
 
 # ---------------------------------------------------------------------------
-# Export archive (§4.3) — the phone is not a backup
+# Export archive — the phone is not a backup
 # ---------------------------------------------------------------------------
 
 def _sha256(path: Path) -> str:
@@ -1656,7 +1656,7 @@ def archive_export(
 
 
 # ---------------------------------------------------------------------------
-# Writing (§10, §11) — the argfile, the idempotency guard, and verification.
+# Writing — the argfile, the idempotency guard, and verification.
 # XMP-dc:Title is never added to a tag set anywhere below.
 # ---------------------------------------------------------------------------
 
@@ -1674,7 +1674,7 @@ def build_frame_tags(
     record: FrameRecord, camera: dict, identity: dict, keywords: list[str],
     where_root: str = "~WHERE",
 ) -> dict[str, object]:
-    """Every tag in the §8 contract is included on every run — as an empty string
+    """Every tag filmstamp stamps is included on every run — as an empty string
     when the source field is absent — so a field cleared in a re-export clears the
     tag on the file too. XMP-dc:Title is never added, under any circumstance."""
     if record.gps is not None:
@@ -2204,7 +2204,7 @@ def perform_write(
 
 
 # ---------------------------------------------------------------------------
-# Contact sheet (phase 2, Part B) — reads only; the one file it creates is R##.pdf.
+# Contact sheet — reads only; the one file it creates is R##.pdf.
 # The PDF is written with the standard library: JPEG thumbnails from sips are embedded
 # as DCT streams and the text uses PDF's built-in Helvetica, so no dependency is added.
 # ---------------------------------------------------------------------------
@@ -2220,7 +2220,7 @@ SHEET_EXTENSIONS = (".tif", ".tiff", ".jpg", ".jpeg")
 STRIPS_PER_PAGE = 8  # a 23-frame roll is eight strips and must fit one page
 NORMAL_ROWS = 5  # up to this many strips the cells keep their usual size; more shrink to fit
 
-# Frames the lab cuts per strip, by film format (§B.5).
+# Frames the lab cuts per strip, by film format.
 FRAMES_PER_STRIP = {"35mm": 6, "6x4.5": 3, "6x6": 3, "6x7": 2, "6x9": 2}
 
 TIER_POSITIVE, TIER_JPG, TIER_TIF = 0, 1, 2
@@ -2334,7 +2334,7 @@ def _most_common(values: list[str]) -> str | None:
 def build_sheet_title(
     camera: str, roll_id: str, stock: str | None, date_text: str, lab: str | None
 ) -> str:
-    """The cookbook's five fields in a fixed order (§B.3). A missing lab number prints
+    """Camera, roll, stock, date and lab number, in that order. A missing lab number prints
     'Lab —', never a placeholder."""
     return " · ".join([camera, roll_id, stock or "—", date_text, f"Lab {lab or '—'}"])
 
@@ -2565,7 +2565,7 @@ def render_contact_sheet(
 
 def find_roll_export(folder: Path, folder_roll: str, profile: dict) -> Path | None:
     """The export for a roll that was never stamped: the archived copy beside the
-    scans first (§4.3), then the landing zone. None when there is none; several in the
+    scans first, then the landing zone. None when there is none; several in the
     landing zone stop with their names."""
     archived = archived_export(folder, folder_roll, film_log(profile))
     if archived:
@@ -2695,7 +2695,7 @@ def run_sheet(args: argparse.Namespace) -> int:
     taken = sorted(m["DateTimeOriginal"] for m in meta.values() if m.get("DateTimeOriginal"))
     year = taken[0][:4] if taken else None
 
-    # Stamped files are the primary source (§B.3a). For a roll that was never stamped, the
+    # Stamped files are the primary source. For a roll that was never stamped, the
     # roll export supplies whatever the files lack: camera, film stock, year.
     filled: list[str] = []
     if camera is None or stock is None or year is None or args.export:
@@ -3194,7 +3194,7 @@ def run(args: argparse.Namespace) -> int:
                 f"{len(write_result.skipped_existing)} already stamped, skipped."
             )
 
-            # §4.3: only after a fully verified write, and only from a real export zip.
+            # Only after a fully verified write, and only from a real export zip.
             if args.export.suffix.lower() == ".zip":
                 try:
                     archive_path, status = archive_export(
@@ -3221,7 +3221,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Back-catalogue audit (phase 2 doc, Part C) — READ ONLY.
+# Back-catalogue audit — READ ONLY.
 # Compares what the files already carry with what the roll export says should be there.
 # Nothing here writes to a file; the only subprocess is `exiftool` in read mode.
 # ---------------------------------------------------------------------------
@@ -3248,7 +3248,7 @@ def audit_statuses(
 ) -> dict[str, str]:
     """Per tag group: ok / absent / differs / partial / n/a. 'differs' is only ever
     reported — a value in the file may have been corrected on purpose in Lightroom, so
-    the file wins (Part C.6)."""
+    the file wins."""
 
     def present(*names: str) -> bool:
         return any(actual.get(n) not in (None, "", []) for n in names)
@@ -3516,7 +3516,7 @@ def validate_profile(profile: dict) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Back-catalogue fill (phase 2 doc, Part C.2-C.4, C.6) — the ONE command that writes to
+# Back-catalogue fill — the ONE command that writes to
 # files Lightroom owns. Additive only: it writes a tag only where the file has none,
 # adds keywords, removes only keywords listed as retired, never clears a tag, and rejects --force.
 # Dry run by default; --write is explicit. Whatever it writes is re-read and checked
@@ -3806,7 +3806,7 @@ def run_fill(argv: list[str]) -> int:
             if tmpdir is not None:
                 tmpdir.cleanup()
 
-    # C.2 step-1 evidence: Save Metadata to Files must have happened. A Title, or
+    # Evidence that Save Metadata to Files has happened is required. A Title, or
     # Lightroom-written XMP, is the marker. Without it the roll is not in Lightroom
     # (use `filmstamp R## --write`) or step 1 was skipped; either way, stop.
     lr_marked = find_lightroom_files(folder)

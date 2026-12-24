@@ -2,7 +2,7 @@
 //
 // The app contains no stamping logic. It runs the repo's `filmstamp` launcher (which uses the
 // repo's own virtualenv), so the CLI and the app can never disagree, and shows what the tool
-// reports. See docs/filmstamp-phase2.md, Part F.
+// reports.
 //
 //   Positives      colour rolls only, before Stamp: moves SmartConvert's TIFFs from their
 //                  subfolder into the roll folder as <master>-positive.tif. Same gate as

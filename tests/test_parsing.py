@@ -38,7 +38,7 @@ def camera(profile):
 
 
 # ---------------------------------------------------------------------------
-# §12 unit tests
+# Unit tests
 # ---------------------------------------------------------------------------
 
 def test_parse_aperture_ok():
@@ -327,7 +327,7 @@ def test_all_four_rolls_pass_clean_dry_run(zip_name, tmp_path):
     assert "<table>" in html
     assert "frame-num" in html
 
-    # run-level header block (§6.1): provenance, not per-row data
+    # run-level header block: provenance, not per-row data
     assert "Run provenance" in html
     assert "13 logged / 13 expected for Pentacon Six TL" in html
 
@@ -337,7 +337,7 @@ def test_all_four_rolls_pass_clean_dry_run(zip_name, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Frame -> multiple files, --include, and partial-scan shortfalls (§6.2)
+# Frame -> multiple files, --include, and partial-scan shortfalls
 # ---------------------------------------------------------------------------
 
 def test_frame_maps_to_every_matching_file_by_default(tmp_path):
@@ -462,7 +462,7 @@ def test_file_mapping_to_unknown_frame_is_always_a_hard_error(tmp_path):
 
 
 def test_trailing_excess_under_logged_roll_warns_and_stamps_logged_frames(tmp_path):
-    # §6.2 rule 4, trailing-excess case: files exist for frames 1..11 but the roll
+    # Trailing-excess case: files exist for frames 1..11 but the roll
     # only logs 1..8, and every logged frame (1-8) already has a file — an
     # under-logged roll, not a data error.
     scan_dir = _make_r50_scan_folder(tmp_path, list(range(1, 12)))
@@ -1002,7 +1002,7 @@ def test_scan_folder_required_without_shorthand(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# --write (§8, §10, §11)
+# --write
 # ---------------------------------------------------------------------------
 
 def test_write_requires_review_in_the_same_run(tmp_path):
@@ -1019,7 +1019,7 @@ def test_write_requires_review_in_the_same_run(tmp_path):
 
 
 def test_write_aborts_on_midroll_gap(tmp_path):
-    # A trailing shortfall is a warning now (§6.2 rule 4), so this must be a genuine
+    # A trailing shortfall is only a warning, so this must be a genuine
     # mid-roll gap to still be a hard error.
     data_json = _extract_fixture("R55 GP3.zip", tmp_path)
     scan_dir = _make_scan_folder(tmp_path, skip_frames={6})
@@ -1318,7 +1318,7 @@ def test_write_reports_three_groups_on_partial_batch_failure(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Phase 1b: serials, fixed-lens bodies, R##.html as a permanent record
+# Serials, fixed-lens bodies, R##.html as a permanent record
 # ---------------------------------------------------------------------------
 
 def test_serials_written_and_verified_and_omitted_when_unset(tmp_path):
@@ -1459,7 +1459,7 @@ def test_failed_record_write_leaves_existing_record_in_place(tmp_path, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# Phase 1d: export archive (§4.3)
+# Export archive
 # ---------------------------------------------------------------------------
 
 def test_write_archives_the_export_beside_the_scans(tmp_path):
@@ -1518,7 +1518,7 @@ def test_failed_verification_archives_nothing(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Phase 2: contact sheet (`filmstamp sheet <folder>`)
+# Contact sheet (`filmstamp sheet <folder>`)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -1948,7 +1948,7 @@ def test_failed_archive_after_verified_write_has_its_own_exit_code(tmp_path, mon
 
 
 # ---------------------------------------------------------------------------
-# Phase 4: back-catalogue audit (report only)
+# Back-catalogue audit (report only)
 # ---------------------------------------------------------------------------
 
 def _audit_setup(tmp_path: Path, n: int = 3):
@@ -2142,7 +2142,7 @@ def test_dry_run_says_when_the_saved_record_is_out_of_date(tmp_path, capsys):
     assert "OUT OF DATE" in capsys.readouterr().out
 
 
-# --- Lightroom guard (§11 rule 2) ---------------------------------------------------
+# --- Lightroom guard ---------------------------------------------------
 
 def _lightroom_stamp(path, **tags):
     args = ["exiftool", "-overwrite_original", *[f"-{k}={v}" for k, v in tags.items()], str(path)]
@@ -2307,7 +2307,7 @@ def test_unknown_filter_stops_the_run(tmp_path):
         fs.run(args)
 
 
-# --- fill: additive back-catalogue write (phase 2, Part C) --------------------------
+# --- fill: additive back-catalogue write --------------------------
 
 def _lightroom_seed(scan_dir, subject=("Portfolio", "Ilford FP4 Plus 125")):
     """Synthetic Lightroom-written files: Lightroom agent, a Title, values that differ from afilm."""

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 190" width="760" height="190" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">
+  <style>
+    .label { fill: #1f2328; font-size: 14px; }
+    .note { fill: #59636e; font-size: 12px; }
+    @media (prefers-color-scheme: dark) {
+      .label { fill: #e6edf3; }
+      .note { fill: #9198a1; }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L8,4 L0,8 Z" fill="#888"/>
+    </marker>
+  </defs>
+
+  <g fill="none" stroke="#888" stroke-width="1.5">
+    <rect x="10" y="20" width="170" height="56" rx="4"/>
+    <rect x="10" y="114" width="170" height="56" rx="4"/>
+    <rect x="300" y="67" width="180" height="56" rx="4"/>
+    <rect x="580" y="67" width="170" height="56" rx="4" stroke-dasharray="5 4"/>
+    <path d="M180,48 C240,48 240,83 299,83" marker-end="url(#arrow)"/>
+    <path d="M180,142 C240,142 240,107 299,107" marker-end="url(#arrow)"/>
+    <path d="M480,95 L579,95" marker-end="url(#arrow)"/>
+  </g>
+
+  <text class="label" x="95" y="45">Film log</text>
+  <text class="note" x="95" y="63">afilm or Exif Notes</text>
+  <text class="label" x="95" y="139">Scans</text>
+  <text class="note" x="95" y="157">TIFF files</text>
+  <text class="label" x="390" y="92">filmstamp</text>
+  <text class="note" x="390" y="110">film data, contact sheet</text>
+  <text class="label" x="665" y="92">Lightroom</text>
+  <text class="note" x="665" y="110">import</text>
+  <text class="note" x="254" y="44">roll export</text>
+</svg>

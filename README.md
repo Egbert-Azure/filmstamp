@@ -119,7 +119,7 @@ filter     = "~PHOTOGRAPHY|~Filter"
 git config core.hooksPath .githooks
 ```
 
-The second line turns on a check that refuses to push your private words. List them in `~/.config/filmstamp/private-words.txt`. The design notes are in [docs/filmstamp-architecture.md](docs/filmstamp-architecture.md).
+The second line turns on a check that refuses to push your private words. List them in `~/.config/filmstamp/private-words.txt`. What the tool does in detail: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Getting a zip out of Exif Notes
 
