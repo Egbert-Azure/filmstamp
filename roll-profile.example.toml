@@ -3,7 +3,11 @@ schema_version = 1
 # Only files under this folder are ever written to (the resolved path, not the symlink)
 safety_root = "/Users/you/Library/CloudStorage/SynologyDrive-Photos"
 
-# Where afilm export zips land; "R49" is looked up here
+# The film log app you use: "afilm" or "exifnotes" (Exif Notes). It sets the app's wording and
+# which export is used when a roll has both. Exports of either app are always read.
+film_log = "afilm"
+
+# Where the roll export zips land; "R49" is looked up here
 downloads_dir = "/Users/you/Downloads"
 
 [time]
@@ -15,7 +19,7 @@ burst_threshold_seconds = 15                     # frames closer than this are f
 artist    = "Jane Doe"
 copyright = "© 2026 Jane Doe"
 
-[cameras."pentacon"]                     # key = camera name in the afilm export, lowercase
+[cameras."pentacon"]                     # key = camera name in the log, lowercase
 make            = "VEB Pentacon Dresden"
 model           = "Pentacon Six TL"
 film_format     = "6x6"
@@ -35,7 +39,7 @@ default_lens    = "tessar-105"
 fixed_lens      = true                   # camera has no interchangeable lens
 expected_frames = 8
 
-[lenses."mir-38b f3.5 65mm"]             # key = lens name in the afilm export, lowercase
+[lenses."mir-38b f3.5 65mm"]             # key = lens name in the log, lowercase
 alias_of = "mir-38b"
 
 [lenses."carl zeiss"]

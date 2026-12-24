@@ -24,7 +24,7 @@
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSDownloadsFolderUsageDescription</key>
-  <string>Filmstamp looks for the afilm roll exports that arrive in Downloads.</string>
+  <string>Filmstamp looks for the roll exports (afilm or Exif Notes) that arrive in Downloads.</string>
   <key>NSDocumentsFolderUsageDescription</key>
   <string>Filmstamp runs the filmstamp tool from your Documents folder.</string>
 </dict>

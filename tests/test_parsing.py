@@ -2018,7 +2018,7 @@ def test_audit_counts_files_without_an_afilm_frame_and_flags_wrong_roll(tmp_path
     _touch_img(scan_dir / "Pentacon Six TL R44 004-positive.tif")
     assert _audit(export, scan_dir, profile) == 0
     cap = capsys.readouterr()
-    assert "have files but no afilm frame: [9]" in cap.out
+    assert "have files but no logged frame: [9]" in cap.out
     assert "R44" in cap.err and "ignored" in cap.err
 
 
@@ -2560,7 +2560,7 @@ def test_manual_fill_dry_run_writes_nothing(tmp_path, capsys):
     before = {p.name: p.read_bytes() for p in scan_dir.iterdir()}
     assert _fill_manual(profile) == 0
     out = capsys.readouterr().out
-    assert "2 of 2 file(s) would get additions" in out and "no afilm export" in out
+    assert "2 of 2 file(s) would get additions" in out and "no roll export" in out
     assert {p.name: p.read_bytes() for p in scan_dir.iterdir()} == before
 
 
@@ -2646,7 +2646,7 @@ def test_fill_gives_unlogged_frames_what_is_certain_for_the_roll(tmp_path, capsy
     unlogged = sorted(scan_dir.glob("*.tif"))[2]
     _exiftool("-EXIF:DateTimeOriginal=", "-EXIF:GPSLatitude=", "-EXIF:GPSLongitude=", unlogged)
     assert _fill(export, scan_dir, profile, "--write") == 0
-    assert "not in the afilm log" in capsys.readouterr().out
+    assert "not in the film log" in capsys.readouterr().out
     t = _read(unlogged, "-Model", "-Subject", "-LensModel", *(f"-{n}" for n in _UNKNOWABLE))
     assert t["Model"] and "Ilford FP4 Plus" in t["Subject"]
     assert t.get("LensModel") == lens

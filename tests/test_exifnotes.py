@@ -363,3 +363,74 @@ def test_correct_writes_into_the_exif_notes_json(tmp_path):
     assert (tmp_path / "R64.zip.orig").read_bytes() == original
     assert fs.main(["correct", str(export), "1:shutter=2.5"]) == 0  # Exif Notes marks seconds with a quote
     assert json.loads(zipfile.ZipFile(export).read("R64 Kodak Gold.json"))["frames"][0]["shutter"] == '2.5"'
+
+
+# --- the film log setting -----------------------------------------------------------
+
+AFILM_ROLL = {
+    "name": "R64 Kodak Gold", "iso": 200, "pullPush": "0", "cameraName": "Pentacon",
+    "frames": {str(n): {"lensName": "Biometar 2.8/80", "aperture": "f/8", "shutterSpeed": "1/60",
+                        "date": f"2026-03-02T10:0{n}:00", "note": "", "location": None} for n in (1, 2)},
+}
+
+
+def _afilm(path):
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("data.json", json.dumps(AFILM_ROLL))
+    return path
+
+
+def _choose(profile, value):
+    return fs.main(["settings-set", "general", "", json.dumps({"film_log": value}), "--profile", profile])
+
+
+def test_film_log_setting_decides_between_two_formats(tmp_path, capsys):
+    native, scans, profile = _setup(tmp_path, _roll())
+    afilm = _afilm(native.with_name("R64 Kodak Gold.zip"))
+
+    def resolved():
+        capsys.readouterr()
+        assert fs.main(["resolve", "R64", "--profile", profile]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert resolved()["export"] == str(afilm)  # not set: afilm
+    assert _choose(profile, "exifnotes") == 0
+    assert resolved()["export"] == str(native)
+    assert fs.main(["R64", "--profile", profile]) == 0
+    captured = capsys.readouterr()
+    assert "1/125" in captured.out and "R64.zip is used" in captured.err
+
+    _write(native.with_name("R64 2.zip"), _roll())
+    found = resolved()
+    assert found["export"] is None and "R64 2.zip" in found["errors"][0] and "R64.zip" in found["errors"][0]
+    assert _choose(profile, "afilm") == 0
+    assert resolved()["export"] == str(afilm)
+    afilm.unlink()
+    native.unlink()
+    assert resolved()["export"].endswith("R64 2.zip")  # the other format is still read
+
+    kept = [_afilm(scans / "R64.afilm.zip"), _write(scans / "R64.exifnotes.zip", _roll())]
+    for value, expected in zip(("afilm", "exifnotes"), kept):
+        assert _choose(profile, value) == 0
+        assert fs.find_roll_export(scans, "64", fs.load_profile(Path(profile))) == expected
+
+
+def test_a_zip_of_no_known_format_is_never_passed_over(tmp_path, profile):
+    _afilm(tmp_path / "R64 Kodak Gold.zip")
+    (tmp_path / "R64 scans.zip").write_bytes(b"x")
+    with pytest.raises(fs.FilmstampError, match=r"R64 scans\.zip"):
+        fs.resolve_export_shorthand("R64", tmp_path)
+
+
+def test_film_log_setting_is_checked_and_defaults_to_afilm(tmp_path, capsys):
+    _, _, profile = _setup(tmp_path, _roll())
+    before = Path(profile).read_text(encoding="utf-8")
+    assert fs.main(["settings", "--profile", profile]) == 0
+    assert json.loads(capsys.readouterr().out)["general"]["film_log"] == "afilm"
+    assert _choose(profile, "paper") == 1
+    assert Path(profile).read_text(encoding="utf-8") == before
+    assert _choose(profile, "exifnotes") == 0
+    assert fs.load_profile(Path(profile))["film_log"] == "exifnotes"
+    root = Path(fs.__file__).resolve().parent
+    for name in ("roll-profile.example.toml", "templates/profile-starter.toml"):
+        assert '\nfilm_log = "afilm"' in (root / name).read_text(encoding="utf-8")

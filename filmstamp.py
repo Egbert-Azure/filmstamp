@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""filmstamp — pre-import metadata stamper for afilm roll exports.
+"""filmstamp — pre-import metadata stamper for film log exports (afilm, Exif Notes).
 
 See docs/filmstamp-architecture.md for the full spec.
 """
@@ -32,6 +32,8 @@ import tomlkit
 from timezonefinder import TimezoneFinder
 
 NAS_BLOCK_MARKER = "/Photography/RAW Files/"
+AFILM = "afilm"
+EXIF_NOTES = "exifnotes"
 DEFAULT_EXTENSIONS = (".tif", ".tiff")
 EXIT_ARCHIVE_FAILED = 3  # stamping verified; only the archive copy of the export failed
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
@@ -134,7 +136,7 @@ def concrete_lenses(profile: dict) -> dict[str, dict]:
 def parse_lens_specs(
     specs: list[str], sources: list, camera: dict, profile: dict
 ) -> dict[int, str]:
-    """--lens values -> {frame number: lens key}. Only frames whose afilm lens name is
+    """--lens values -> {frame number: lens key}. Only frames whose logged lens name is
     empty can be given a lens; naming a frame that already has one is an error."""
     if not specs:
         return {}
@@ -160,7 +162,7 @@ def parse_lens_specs(
             wrong = [n for n in numbers if n not in blank]
             if wrong:
                 raise FilmstampError(
-                    f"--lens {spec!r}: frame(s) {wrong} already have a lens in the afilm log "
+                    f"--lens {spec!r}: frame(s) {wrong} already have a lens in the film log "
                     "(or are not logged); only frames with no recorded lens can be given one."
                 )
         for n in numbers:
@@ -216,11 +218,10 @@ def parse_shutter(raw: str) -> str:
         except ValueError:
             pass
     if _BARE_INT_RE.match(raw):
-        # See O6: afilm's long-exposure format is unconfirmed, so a bare integer
-        # is rejected rather than guessed as seconds.
+        # Could be seconds or the lower half of a fraction, so it is not guessed.
         raise FilmstampError(
             f"Malformed shutterSpeed {raw!r}: bare integer, may be a seconds value — "
-            "confirm the afilm format and extend this rule."
+            "write 4\" for seconds or 1/4 for a fraction."
         )
     raise FilmstampError(
         f"Malformed shutterSpeed {raw!r}: expected 'N/M', a decimal seconds value or seconds like 4\"."
@@ -273,7 +274,7 @@ class FrameSource:
 
 
 def filter_in_lens_field(raw: str, profile: dict) -> str:
-    """The [filters] name the afilm lens field holds, in the profile's spelling, or ""."""
+    """The [filters] name the logged lens field holds, in the profile's spelling, or ""."""
     key = normalize_gear(raw)
     names = (f.get("name", "") for f in profile.get("filters", {}).values())
     return next((n for n in names if n and normalize_gear(n) == key), "")
@@ -684,7 +685,7 @@ class FrameRecord:
     gps: dict | None
     caption: str | None
     flags: list[str]
-    # A scan the afilm log has no entry for: date and camera data (lens, aperture,
+    # A scan the film log has no entry for: date and camera data (lens, aperture,
     # shutter, ISO) are copied from the neighbouring logged frame; no GPS, no caption.
     inferred: bool = False
     # Place hierarchy from GPS, e.g. ["USA", "Arizona", "Sedona"]; None = no GPS or no match.
@@ -790,7 +791,7 @@ def build_frame_records(
     lens_choices = lens_choices or {}
 
     def lens_for(src: FrameSource) -> tuple[str, dict, bool]:
-        """The afilm lens name when there is one; else the lens picked with --lens; else
+        """The logged lens name when there is one; else the lens picked with --lens; else
         the camera's default_lens, provisionally (flagged, and a write refuses it).
         For fill, a fixed-lens camera always gets its default_lens, and an unknown lens
         name gives an empty lens instead of stopping."""
@@ -1067,9 +1068,35 @@ def export_candidates(shorthand: str, downloads_dir: Path) -> list[Path]:
     return sorted({*downloads_dir.glob(f"{shorthand}.zip"), *downloads_dir.glob(f"{shorthand}[ _.]*.zip")})
 
 
-def resolve_export_shorthand(shorthand: str, downloads_dir: Path) -> Path:
+def film_log(profile: dict) -> str:
+    """The film log app in use, from the settings: AFILM unless film_log says otherwise."""
+    return profile.get("film_log") or AFILM
+
+
+def preferred_export(candidates: list[Path], preferred: str) -> Path | None:
+    """The one export of the preferred format, when every other candidate is an export of
+    the other format; else None."""
+    by_format: dict[str, list[Path]] = {}
+    for path in candidates:
+        try:
+            by_format.setdefault(read_export(path)[0], []).append(path)
+        except (FilmstampError, OSError):
+            return None
+    chosen = by_format.get(preferred, [])
+    return chosen[0] if len(chosen) == 1 else None
+
+
+def resolve_export_shorthand(shorthand: str, downloads_dir: Path, preferred: str = AFILM) -> Path:
+    """The roll's export in Downloads. The film log setting decides between two formats;
+    several exports of the format it asks for stop with their names."""
     require_readable(downloads_dir)
     candidates = export_candidates(shorthand, downloads_dir)
+    if len(candidates) > 1:
+        chosen = preferred_export(candidates, preferred)
+        if chosen:
+            print(f"NOTE: {shorthand} has exports of both film logs; {chosen.name} is used, "
+                  "as the film log setting says.", file=sys.stderr)
+            return chosen
     if len(candidates) != 1:
         raise FilmstampError(
             f"Roll shorthand {shorthand!r}: expected exactly one export zip named "
@@ -1098,8 +1125,6 @@ def resolve_scan_folder_shorthand(shorthand: str, safety_root: Path) -> Path:
 # Exif Notes export is converted to it here.
 # ---------------------------------------------------------------------------
 
-AFILM = "afilm"
-EXIF_NOTES = "exifnotes"
 NOT_RECORDED = "not recorded"  # stands in for a missing aperture or shutter speed, and is not readable
 
 
@@ -1577,9 +1602,10 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def archived_export(folder: Path, folder_roll: str) -> Path | None:
-    """The export kept beside the scans, R##.afilm.zip or R##.exifnotes.zip."""
-    for export_format in (AFILM, EXIF_NOTES):
+def archived_export(folder: Path, folder_roll: str, preferred: str = AFILM) -> Path | None:
+    """The export kept beside the scans, R##.afilm.zip or R##.exifnotes.zip; with both, the
+    preferred format."""
+    for export_format in sorted((AFILM, EXIF_NOTES), key=lambda f: f != preferred):
         found = sorted(folder.glob(f"R{folder_roll}.{export_format}*.zip"))
         if found:
             return found[-1]
@@ -2531,20 +2557,20 @@ def render_contact_sheet(
 
 
 def find_roll_export(folder: Path, folder_roll: str, profile: dict) -> Path | None:
-    """The afilm export for a roll that was never stamped: the archived copy beside the
+    """The export for a roll that was never stamped: the archived copy beside the
     scans first (§4.3), then the landing zone. None when there is none; several in the
     landing zone stop with their names."""
-    archived = archived_export(folder, folder_roll)
+    archived = archived_export(folder, folder_roll, film_log(profile))
     if archived:
         return archived
     downloads = profile.get("downloads_dir")
     if downloads and export_candidates(f"R{folder_roll}", Path(downloads).expanduser()):
-        return resolve_export_shorthand(f"R{folder_roll}", Path(downloads).expanduser())
+        return resolve_export_shorthand(f"R{folder_roll}", Path(downloads).expanduser(), film_log(profile))
     return None
 
 
 def has_roll_export(folder: Path | None, folder_roll: str, profile: dict) -> bool:
-    """Whether any afilm export for the roll is archived beside the scans or downloaded."""
+    """Whether any export for the roll is archived beside the scans or downloaded."""
     if folder is not None and archived_export(folder, folder_roll):
         return True
     downloads = profile.get("downloads_dir")
@@ -2554,14 +2580,14 @@ def has_roll_export(folder: Path | None, folder_roll: str, profile: dict) -> boo
     return bool(export_candidates(f"R{folder_roll}", Path(downloads).expanduser()))
 
 
-def finished_roll_export(shorthand: str, folder: Path, downloads_dir: Path) -> Path:
+def finished_roll_export(shorthand: str, folder: Path, downloads_dir: Path, preferred: str) -> Path:
     """The export for audit and fill: the one in Downloads, else the one kept beside the scans."""
     require_readable(downloads_dir)
     if not export_candidates(shorthand, downloads_dir):
-        archived = archived_export(folder, shorthand[1:])
+        archived = archived_export(folder, shorthand[1:], preferred)
         if archived:
             return archived
-    return resolve_export_shorthand(shorthand, downloads_dir)
+    return resolve_export_shorthand(shorthand, downloads_dir, preferred)
 
 
 def read_export_roll(export_path: Path) -> dict:
@@ -2585,8 +2611,8 @@ def parse_sheet_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--captions", choices=("frame", "filename"), default="frame")
     parser.add_argument("--strips", default=None, help="explicit strip cut, e.g. 2,2,3,3,3")
     parser.add_argument("--export", type=Path, default=None,
-                        help="afilm export to fill in what unstamped files lack "
-                             "(default: R##.afilm.zip in the folder, else the one in Downloads)")
+                        help="roll export to fill in what unstamped files lack "
+                             "(default: the one kept in the folder, else the one in Downloads)")
     parser.add_argument("--force", action="store_true", help="overwrite an existing R##.pdf")
     parser.add_argument("--no-open", dest="open_pdf", action="store_false", default=True,
                         help="do not open the PDF when it is done")
@@ -2648,7 +2674,7 @@ def run_sheet(args: argparse.Namespace) -> int:
     year = taken[0][:4] if taken else None
 
     # Stamped files are the primary source (§B.3a). For a roll that was never stamped, the
-    # afilm export supplies whatever the files lack: camera, film stock, year.
+    # roll export supplies whatever the files lack: camera, film stock, year.
     filled: list[str] = []
     if camera is None or stock is None or year is None or args.export:
         export_path = args.export or find_roll_export(folder.resolve(), folder_roll, profile)
@@ -2677,7 +2703,7 @@ def run_sheet(args: argparse.Namespace) -> int:
                     year = dates[0][:4]
                     filled.append("year")
                     for fr in frames.values():
-                        fr.no_exif = False  # the data exists, in afilm; not an unmarked gap
+                        fr.no_exif = False  # the data exists, in the log; not an unmarked gap
             if filled:
                 print(f"Filled in from {export_path.name}: {', '.join(filled)}.")
 
@@ -2693,7 +2719,7 @@ def run_sheet(args: argparse.Namespace) -> int:
         if camera is None:
             raise FilmstampError(
                 f"Camera model {model!r} is not in the profile, so the film format is unknown. "
-                "Add the camera, give the cut with --strips, or provide the afilm export with --export."
+                "Add the camera, give the cut with --strips, or provide the roll export with --export."
             )
         per_strip = FRAMES_PER_STRIP.get(str(camera.get("film_format", "")).lower())
         if per_strip is None:
@@ -2929,11 +2955,11 @@ def run_positives(args: argparse.Namespace) -> int:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="filmstamp", description="Pre-import metadata stamper for afilm roll exports."
+        prog="filmstamp", description="Pre-import metadata stamper for film log exports (afilm, Exif Notes)."
     )
     parser.add_argument(
         "export", type=Path,
-        help="afilm roll export (.zip or data.json), or a roll shorthand like 'R49'",
+        help="roll export from afilm or Exif Notes (.zip or its .json), or a roll shorthand like 'R49'",
     )
     parser.add_argument(
         "scan_folder", type=Path, nargs="?", default=None,
@@ -2953,7 +2979,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--force", action="store_true", default=False)
     parser.add_argument(
         "--lens", action="append", default=None, dest="lens_specs", metavar="[FRAMES=]LENS",
-        help="lens for frames the afilm log has no lens for: '--lens biometar-80' (all of "
+        help="lens for frames the film log has no lens for: '--lens biometar-80' (all of "
              "them) or '--lens 5,6,9=biometar-80'; repeatable. A write refuses to run "
              "while any such frame has none.",
     )
@@ -2983,7 +3009,7 @@ def run(args: argparse.Namespace) -> int:
                 "Profile is missing required top-level 'downloads_dir', needed to "
                 f"resolve roll shorthand {export_arg!r}."
             )
-        args.export = resolve_export_shorthand(export_arg, Path(downloads_dir_raw).expanduser())
+        args.export = resolve_export_shorthand(export_arg, Path(downloads_dir_raw).expanduser(), film_log(profile))
         # An explicitly given scan folder always wins over shorthand resolution.
         if args.scan_folder is None:
             args.scan_folder = resolve_scan_folder_shorthand(export_arg, safety_root)
@@ -3164,7 +3190,7 @@ def run(args: argparse.Namespace) -> int:
                 label = "Already archived" if status == "already-archived" else "Archived export"
                 print(f"{label}: {archive_path.name}")
             else:
-                print("Export is a bare data.json; nothing to archive (the zip carries the snaps).")
+                print("Export is a bare .json file; nothing to archive (the zip carries the snaps).")
 
         return 0
     finally:
@@ -3174,7 +3200,7 @@ def run(args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------------------
 # Back-catalogue audit (phase 2 doc, Part C) — READ ONLY.
-# Compares what the files already carry with what the afilm export says should be there.
+# Compares what the files already carry with what the roll export says should be there.
 # Nothing here writes to a file; the only subprocess is `exiftool` in read mode.
 # ---------------------------------------------------------------------------
 
@@ -3292,7 +3318,7 @@ def run_audit(argv: list[str]) -> int:
         prog="filmstamp audit",
         description="Report which stamped tags a finished roll's files already carry. Writes nothing.",
     )
-    parser.add_argument("roll", help="roll shorthand like 'R49', or the afilm export (.zip / data.json)")
+    parser.add_argument("roll", help="roll shorthand like 'R49', or the roll export (.zip or its .json)")
     parser.add_argument("folder", type=Path, nargs="?", default=None)
     parser.add_argument("--profile", type=Path, default=default_profile_path())
     parser.add_argument("--details", action="store_true", help="list every differing or missing tag per file")
@@ -3313,7 +3339,7 @@ def run_audit(argv: list[str]) -> int:
             raise FilmstampError("Profile is missing required top-level 'downloads_dir'.")
         if folder is None:
             folder = resolve_scan_folder_shorthand(shorthand, safety_root)
-        export_path = finished_roll_export(shorthand, folder, Path(downloads).expanduser())
+        export_path = finished_roll_export(shorthand, folder, Path(downloads).expanduser(), film_log(profile))
     elif folder is None:
         raise FilmstampError("A folder is required unless the first argument is a roll shorthand like 'R49'.")
     validate_scan_path(folder, safety_root)
@@ -3356,7 +3382,7 @@ def run_audit(argv: list[str]) -> int:
 
         frame_numbers = {int(k) for k in roll.get("frames", {})}
         logged = {n: p for n, p in by_frame.items() if n in frame_numbers}
-        no_afilm = sorted(n for n in by_frame if n not in frame_numbers)
+        not_logged = sorted(n for n in by_frame if n not in frame_numbers)
         no_files = sorted(frame_numbers - set(by_frame))
 
         records, _, _ = build_frame_records(roll, profile, camera, logged, None, None)
@@ -3393,13 +3419,13 @@ def run_audit(argv: list[str]) -> int:
 
     print()
     print(
-        f"{len(records)} frame(s) matched to the afilm log: "
+        f"{len(records)} frame(s) matched to the film log: "
         f"{totals['full']} fully stamped, {totals['partial']} partially stamped, {totals['none']} unstamped."
     )
-    if no_afilm:
-        print(f"{len(no_afilm)} frame number(s) have files but no afilm frame: {no_afilm}")
+    if not_logged:
+        print(f"{len(not_logged)} frame number(s) have files but no logged frame: {not_logged}")
     if no_files:
-        print(f"{len(no_files)} afilm frame(s) have no file in this folder: {no_files}")
+        print(f"{len(no_files)} logged frame(s) have no file in this folder: {no_files}")
     for p, file_roll in wrong_roll:
         print(f"WARNING: {p.name} carries roll R{file_roll}, but this folder is R{folder_roll}; ignored.", file=sys.stderr)
     for warning in stock_warnings if stock else []:
@@ -3421,6 +3447,8 @@ def validate_profile(profile: dict) -> list[str]:
     problems: list[str] = []
     if not profile.get("safety_root"):
         problems.append("Missing top-level 'safety_root'.")
+    if film_log(profile) not in (AFILM, EXIF_NOTES):
+        problems.append(f"film_log {profile['film_log']!r} is not one of {AFILM}, {EXIF_NOTES}.")
     tz = profile.get("time", {}).get("timezone")
     if not tz:
         problems.append("Missing [time] timezone.")
@@ -3651,14 +3679,14 @@ def run_fill(argv: list[str]) -> int:
         description="Add the stamped tags a finished roll's files lack. Never overwrites or clears a value; "
         "the only thing removed is a keyword listed as retired. Dry run unless --write.",
     )
-    parser.add_argument("roll", help="roll shorthand like 'R49', or the afilm export (.zip / data.json)")
+    parser.add_argument("roll", help="roll shorthand like 'R49', or the roll export (.zip or its .json)")
     parser.add_argument("folder", type=Path, nargs="?", default=None)
     parser.add_argument("--profile", type=Path, default=default_profile_path())
     parser.add_argument("--write", action="store_true", help="really add the missing tags (default: report only)")
     parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--camera", help="for a roll with no afilm export: camera name in the profile")
-    parser.add_argument("--film", help="for a roll with no afilm export: film stock name in the profile")
-    parser.add_argument("--lens", help="for a roll with no afilm export: the lens, if known")
+    parser.add_argument("--camera", help="for a roll with no roll export: camera name in the profile")
+    parser.add_argument("--film", help="for a roll with no roll export: film stock name in the profile")
+    parser.add_argument("--lens", help="for a roll with no roll export: the lens, if known")
     args = parser.parse_args(argv)
     if args.force:
         raise FilmstampError(
@@ -3673,7 +3701,7 @@ def run_fill(argv: list[str]) -> int:
     safety_root = Path(safety_root_raw).expanduser()
     manual = bool(args.camera or args.film or args.lens)
     if manual and not (args.camera and args.film):
-        raise FilmstampError("Filling without an afilm export needs both --camera and --film.")
+        raise FilmstampError("Filling without a roll export needs both --camera and --film.")
     export_arg = str(args.roll)
     if manual and not ROLL_SHORTHAND_RE.match(export_arg):
         raise FilmstampError("With --camera and --film, give the roll as 'R13', not an export file.")
@@ -3686,7 +3714,7 @@ def run_fill(argv: list[str]) -> int:
         if folder is None:
             folder = resolve_scan_folder_shorthand(shorthand, safety_root)
         if not manual:
-            export_path = finished_roll_export(shorthand, folder, Path(downloads).expanduser())
+            export_path = finished_roll_export(shorthand, folder, Path(downloads).expanduser(), film_log(profile))
     elif folder is None:
         raise FilmstampError("A folder is required unless the first argument is a roll shorthand like 'R49'.")
     validate_scan_path(folder, safety_root)
@@ -3698,7 +3726,7 @@ def run_fill(argv: list[str]) -> int:
     if manual:
         if has_roll_export(folder, folder_roll, profile):
             raise FilmstampError(
-                f"R{folder_roll} has an afilm export, so it is not filled by hand: run fill without "
+                f"R{folder_roll} has a roll export, so it is not filled by hand: run fill without "
                 "--camera and --film."
             )
         camera, stock, lens_key, lens = resolve_manual_gear(args.camera, args.film, args.lens, profile)
@@ -3730,7 +3758,7 @@ def run_fill(argv: list[str]) -> int:
         by_frame, all_files = fill_files(folder, folder_roll)
         roll_name = f"R{folder_roll} {stock['name']}"
         records = manual_records(by_frame, lens_key, lens)
-        lookup_notices = ["no afilm export: date, exposure and place are left empty."]
+        lookup_notices = ["no roll export: date, exposure and place are left empty."]
         before = read_tags_for_verification(all_files)
     else:
         try:
@@ -3748,7 +3776,7 @@ def run_fill(argv: list[str]) -> int:
                 lens_key, lens, _ = resolve_lens("", camera, profile) if camera.get("fixed_lens") else ("", {}, False)
                 records = sorted(records + manual_records(unlogged, lens_key, lens), key=lambda r: r.frame_number)
                 lookup_notices.append(
-                    f"frame(s) {', '.join(map(str, sorted(unlogged)))} not in the afilm log: "
+                    f"frame(s) {', '.join(map(str, sorted(unlogged)))} not in the film log: "
                     "date, exposure and place are left empty."
                 )
             before = read_tags_for_verification(all_files)
@@ -3883,7 +3911,7 @@ def run_setup(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="filmstamp setup", description="Create your settings file.")
     parser.add_argument("--profile", type=Path, default=default_profile_path())
     parser.add_argument("--photos", required=True, help="the folder your scans live under")
-    parser.add_argument("--downloads", required=True, help="where the afilm exports arrive")
+    parser.add_argument("--downloads", required=True, help="where the roll exports arrive")
     parser.add_argument("--artist", required=True)
     parser.add_argument("--copyright", default="")
     args = parser.parse_args(argv)
@@ -3936,7 +3964,7 @@ def _existing(entries: dict, name: str) -> str | None:
 
 def run_add_camera(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="filmstamp add-camera", description="Add a camera to your settings.")
-    parser.add_argument("name", help="the camera name as the afilm log has it")
+    parser.add_argument("name", help="the camera name as the film log has it")
     parser.add_argument("--profile", type=Path, default=default_profile_path())
     parser.add_argument("--make", required=True)
     parser.add_argument("--model", required=True)
@@ -3978,7 +4006,7 @@ def run_add_camera(argv: list[str]) -> int:
 
 def run_add_lens(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="filmstamp add-lens", description="Add a lens to your settings.")
-    parser.add_argument("name", help="the lens name as the afilm log has it")
+    parser.add_argument("name", help="the lens name as the film log has it")
     parser.add_argument("--profile", type=Path, default=default_profile_path())
     parser.add_argument("--same-as", default="", help="another spelling of a lens you already have")
     parser.add_argument("--model", default="")
@@ -4021,6 +4049,7 @@ _SETTINGS_FIELDS: dict[str, dict[str, type]] = {
 # form field -> (table, or None for the top level, key)
 _GENERAL_FIELDS = {
     "safety_root": (None, "safety_root"), "downloads_dir": (None, "downloads_dir"),
+    "film_log": (None, "film_log"),
     "artist": ("identity", "artist"), "copyright": ("identity", "copyright"),
     "timezone": ("time", "timezone"),
 }
@@ -4040,6 +4069,7 @@ def run_settings(argv: list[str]) -> int:
     profile = load_profile(args.profile)
     general = {name: str((profile.get(table, {}) if table else profile).get(key, ""))
                for name, (table, key) in _GENERAL_FIELDS.items()}
+    general["film_log"] = film_log(profile)
     result: dict = {"general": general}
     for section, table in _SETTINGS_TABLES.items():
         result[section] = [
@@ -4159,17 +4189,18 @@ def run_settings_remove(argv: list[str]) -> int:
 
 
 def run_correct(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="filmstamp correct", description="Fix a typo in an afilm export.")
-    parser.add_argument("roll", help="roll shorthand like 'R49', or the afilm export (.zip / data.json)")
+    parser = argparse.ArgumentParser(prog="filmstamp correct", description="Fix a typo in a roll export.")
+    parser.add_argument("roll", help="roll shorthand like 'R49', or the roll export (.zip or its .json)")
     parser.add_argument("changes", nargs="+", metavar="FRAME:shutter|aperture=VALUE")
     parser.add_argument("--profile", type=Path, default=default_profile_path())
     args = parser.parse_args(argv)
     export_path = Path(args.roll)
     if ROLL_SHORTHAND_RE.match(args.roll):
-        downloads = load_profile(args.profile).get("downloads_dir")
+        profile = load_profile(args.profile)
+        downloads = profile.get("downloads_dir")
         if not downloads:
             raise FilmstampError("Profile is missing required top-level 'downloads_dir'.")
-        export_path = resolve_export_shorthand(args.roll.upper(), Path(downloads).expanduser())
+        export_path = resolve_export_shorthand(args.roll.upper(), Path(downloads).expanduser(), film_log(profile))
     for line in correct_export(export_path, args.changes):
         print(line)
     print(f"Saved in {export_path.name}; the original is kept as {export_path.name}.orig.")
@@ -4206,7 +4237,8 @@ def run_resolve(argv: list[str]) -> int:
             downloads = profile.get("downloads_dir")
             if not downloads:
                 raise FilmstampError("Profile is missing 'downloads_dir'.")
-            result["export"] = str(resolve_export_shorthand(shorthand, Path(downloads).expanduser()))
+            result["export"] = str(
+                resolve_export_shorthand(shorthand, Path(downloads).expanduser(), film_log(profile)))
         except FilmstampError as exc:
             result["errors"].append(str(exc))
         try:

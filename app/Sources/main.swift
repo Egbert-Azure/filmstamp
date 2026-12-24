@@ -7,7 +7,7 @@
 //   Positives      colour rolls only, before Stamp: moves SmartConvert's TIFFs from their
 //                  subfolder into the roll folder as <master>-positive.tif. Same gate as
 //                  Write: the dry run runs by itself, Move waits for it.
-//   Stamp          type R## or drop the afilm zip / roll folder. The check (dry run) runs by
+//   Stamp          type R## or drop the export zip / roll folder. The check (dry run) runs by
 //                  itself; Write stays disabled until a check has passed for exactly these
 //                  inputs, and disables again the moment an input changes.
 //   Contact sheet  R##.pdf for the binder.
@@ -136,6 +136,30 @@ enum Tool {
     }
 }
 
+// MARK: - Film log
+
+/// The film log app named in the settings. It sets the wording only: the tool reads the
+/// exports of either app.
+@MainActor
+final class FilmLog: ObservableObject {
+    static let shared = FilmLog()
+    @Published var id = "afilm"
+    var name: String { id == "exifnotes" ? "Exif Notes" : "afilm" }
+    var rollHint: String { "Type a roll number like R49, or drop the \(name) zip or the roll folder." }
+
+    func load() async {
+        let r = await Tool.run(["settings"])
+        guard r.status == 0, let data = r.out.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        use(obj["general"] as? [String: String] ?? [:])
+    }
+
+    func use(_ general: [String: String]) {
+        let new = general["film_log"] ?? "afilm"
+        if new != id { id = new }
+    }
+}
+
 // MARK: - Small helpers
 
 struct Resolved {
@@ -177,7 +201,7 @@ func loadLenses() async -> [LensOption] {
     }
 }
 
-/// A typed value in the afilm log the tool cannot read, and what the operator types instead.
+/// A typed value in the film log the tool cannot read, and what the operator types instead.
 struct BadValue: Identifiable {
     let frame: Int
     let kind: String   // "shutter" or "aperture"
@@ -220,7 +244,7 @@ struct BadValuesForm: View {
             HStack {
                 Button("Save and check again", action: save)
                     .disabled(values.contains { $0.fix.trimmingCharacters(in: .whitespaces).isEmpty })
-                Text("Saved in the afilm export; the original is kept beside it.")
+                Text("Saved in the export; the original is kept beside it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -232,7 +256,7 @@ struct BadValuesForm: View {
 struct UnknownGear: Equatable {
     enum Kind { case camera, lens }
     let kind: Kind
-    let name: String   // as the afilm log has it
+    let name: String   // as the film log has it
 }
 
 func unknownGear(in text: String) -> UnknownGear? {
@@ -395,7 +419,7 @@ struct SetupView: View {
             Text("Four answers, once. Cameras and lenses are asked for when a roll first names them.")
                 .foregroundStyle(.secondary)
             folder("Scans folder", \.photos, m.photos)
-            folder("afilm exports", \.downloads, m.downloads)
+            folder("Film log exports", \.downloads, m.downloads)
             HStack { Text("Your name").frame(width: 130, alignment: .leading)
                 TextField("", text: $m.artist).textFieldStyle(.roundedBorder).frame(width: 300) }
             HStack { Text("Copyright").frame(width: 130, alignment: .leading)
@@ -595,13 +619,14 @@ final class StampModel: ObservableObject, BusyModel {
     @Published var busy: String?
     @Published var checkOK = false
     @Published var checkMessage: Banner.Kind = .info
-    @Published var checkText = "Type a roll number like R49, or drop the afilm zip or the roll folder."
+    /// Empty while there is nothing to report; the view then shows the hint.
+    @Published var checkText = ""
     @Published var written = false
     @Published var outcome: (kind: Banner.Kind, text: String)?
     @Published var reviewURL: URL?
     @Published var reviewToken = 0
     @Published var log = ""
-    /// Frames the afilm log has no lens for, and the lens picked for each (key). The tool
+    /// Frames the film log has no lens for, and the lens picked for each (key). The tool
     /// refuses to write while any of them has no pick, so there is no silent default.
     @Published var lensFrames: [Int] = []
     @Published var lensChoices: [Int: String] = [:]
@@ -668,7 +693,7 @@ final class StampModel: ObservableObject, BusyModel {
         bad = []; unknown = nil
         reviewURL = nil      // never show a previous roll's review under a new roll
         checkMessage = .info
-        checkText = isShorthand(rollID) ? "Looking for the files…" : "Type a roll number like R49, or drop the afilm zip or the roll folder."
+        checkText = isShorthand(rollID) ? "Looking for the files…" : ""
     }
 
     func refresh() async {
@@ -778,6 +803,7 @@ final class StampModel: ObservableObject, BusyModel {
 
 struct StampView: View {
     @StateObject private var m = StampModel()
+    @ObservedObject private var filmLog = FilmLog.shared
     @StateObject private var targeted = Local(false)
     @StateObject private var problems = Local(Tool.problems())
     @StateObject private var showForce = Local(false)
@@ -793,18 +819,18 @@ struct StampView: View {
                     .frame(width: 120)
                     .onChange(of: m.roll) { m.rollEdited() }
                     .disabled(m.busy != nil)
-                DropZone(label: "or drop the afilm zip / the roll folder here", targeted: $targeted.value)
+                DropZone(label: "or drop the \(filmLog.name) zip / the roll folder here", targeted: $targeted.value)
                     .onDrop(of: [.fileURL], isTargeted: $targeted.value) { providers in
                         guard m.busy == nil else { return false }
                         return loadDroppedURL(providers) { url in if let d = classifyDrop(url) { m.apply(d) } }
                     }
             }
             VStack(alignment: .leading, spacing: 2) {
-                pathLine("afilm export", m.exportPath)
+                pathLine("roll export", m.exportPath)
                 pathLine("scan folder", m.folderPath)
             }
             if let busy = m.busy { ProgressView(busy).controlSize(.small) }
-            Banner(kind: m.checkMessage, text: m.checkText)
+            Banner(kind: m.checkMessage, text: m.checkText.isEmpty ? filmLog.rollHint : m.checkText)
             if !m.lensFrames.isEmpty { lensPicker }
             if let gear = m.unknown { GearForm(gear: gear) { Task { await m.check() } }.id(gear.name) }
             if !m.bad.isEmpty { BadValuesForm(values: $m.bad) { Task { await m.saveFixes() } } }
@@ -854,7 +880,7 @@ struct StampView: View {
         .padding(14)
     }
 
-    /// Shown only when the afilm log has no lens for some frames.
+    /// Shown only when the film log has no lens for some frames.
     private var lensPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -1198,7 +1224,7 @@ final class FillModel: ObservableObject, BusyModel {
     /// Files the passed dry run would add tags to.
     @Published var pending = 0
     @Published var written = false
-    /// The roll has no afilm export, so camera and film are chosen by hand.
+    /// The roll has no export, so camera and film are chosen by hand.
     @Published var manual = false
     @Published var bad: [BadValue] = []
     @Published var unknown: UnknownGear?
@@ -1285,7 +1311,7 @@ final class FillModel: ObservableObject, BusyModel {
         if Task.isCancelled { return }
         cameras = gear.cameras; films = gear.films; lenses = found
         manual = true
-        message = (.info, "No afilm export for \(rollID). Choose camera and film stock to fill what is known.")
+        message = (.info, "No \(FilmLog.shared.name) export for \(rollID). Choose camera and film stock to fill what is known.")
     }
 
     /// A choice changed: the passed dry run no longer applies.
@@ -1483,6 +1509,7 @@ final class SettingsModel: ObservableObject {
             }
             try snapshot.write(to: Tool.profile, atomically: true, encoding: .utf8)
             original = snapshot
+            await FilmLog.shared.load()
             message = (.ok, existed ? "Saved. The previous version is kept as roll-profile.toml.bak." : "Saved.")
         } catch {
             message = (.error, "Could not save: \(error.localizedDescription)")
@@ -1519,7 +1546,7 @@ struct ProfileFileView: View {
 let filmFormats = ["35mm", "6x4.5", "6x6", "6x7", "6x9"]
 
 struct FieldSpec {
-    enum Kind { case text, number, toggle, folder, format, filmType, lens }
+    enum Kind { case text, number, toggle, folder, format, filmType, lens, filmLog }
     let name: String
     let label: String
     var kind: Kind = .text
@@ -1540,11 +1567,12 @@ enum SettingsSection: String, CaseIterable {
         }
     }
 
-    var fields: [FieldSpec] {
+    @MainActor var fields: [FieldSpec] {
         switch self {
         case .general: return [
             FieldSpec(name: "safety_root", label: "Scans folder", kind: .folder),
-            FieldSpec(name: "downloads_dir", label: "afilm exports", kind: .folder),
+            FieldSpec(name: "film_log", label: "Film log", kind: .filmLog),
+            FieldSpec(name: "downloads_dir", label: "\(FilmLog.shared.name) exports", kind: .folder),
             FieldSpec(name: "artist", label: "Your name"),
             FieldSpec(name: "copyright", label: "Copyright"),
             FieldSpec(name: "timezone", label: "Time zone", hint: "Europe/Berlin")]
@@ -1573,10 +1601,10 @@ enum SettingsSection: String, CaseIterable {
     }
 
     /// What the entry's name is for, shown when adding one.
-    var keyHint: String {
+    @MainActor var keyHint: String {
         switch self {
-        case .camera: return "Name in the afilm log"
-        case .lens: return "Name in the afilm log"
+        case .camera: return "Name in the \(FilmLog.shared.name) log"
+        case .lens: return "Name in the \(FilmLog.shared.name) log"
         case .film: return "Text in the roll name"
         default: return "Short name"
         }
@@ -1608,6 +1636,7 @@ final class FormsModel: ObservableObject {
             message = (.error, r.err.trimmingCharacters(in: .whitespacesAndNewlines)); return
         }
         general = obj["general"] as? [String: String] ?? [:]
+        FilmLog.shared.use(general)
         for s in [SettingsSection.camera, .lens, .film, .filter] {
             entries[s] = obj[s.rawValue] as? [[String: String]] ?? []
         }
@@ -1657,6 +1686,7 @@ final class FormsModel: ObservableObject {
 
 struct SettingsView: View {
     @StateObject private var m = FormsModel()
+    @ObservedObject private var filmLog = FilmLog.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1750,6 +1780,9 @@ struct SettingsView: View {
         case .format:
             Picker("", selection: value) { ForEach(filmFormats, id: \.self) { Text($0).tag($0) } }
                 .labelsHidden().frame(width: 120, alignment: .leading)
+        case .filmLog:
+            Picker("", selection: value) { Text("afilm").tag("afilm"); Text("Exif Notes").tag("exifnotes") }
+                .labelsHidden().frame(width: 180, alignment: .leading)
         case .filmType:
             Picker("", selection: value) { Text("Black and white").tag("bw"); Text("Colour").tag("colour") }
                 .labelsHidden().frame(width: 180, alignment: .leading)
@@ -1880,5 +1913,6 @@ struct RootView: View {
             FillView().tabItem { Label("Fill", systemImage: "tag") }.tag("fill")
             SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag("settings")
         }
+        .task { await FilmLog.shared.load() }
     }
 }

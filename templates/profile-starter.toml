@@ -1,11 +1,15 @@
 # filmstamp settings, created by "filmstamp setup". Cameras and lenses are added as your
-# afilm logs name them; roll-profile.example.toml shows every option.
+# film logs name them; roll-profile.example.toml shows every option.
 schema_version = 1
 
 # Only files under this folder are ever written to
 safety_root = @SAFETY_ROOT@
 
-# Where afilm export zips land; "R49" is looked up here
+# The film log app you use: "afilm" or "exifnotes" (Exif Notes). It sets the app's wording and
+# which export is used when a roll has both. Exports of either app are always read.
+film_log = "afilm"
+
+# Where the roll export zips land; "R49" is looked up here
 downloads_dir = @DOWNLOADS@
 
 [time]
