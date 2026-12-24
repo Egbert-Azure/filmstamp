@@ -320,3 +320,46 @@ def test_unknown_recorded_zone_warns_and_falls_back(tmp_path, profile):
     records, warnings = _records(tmp_path, profile, _roll([_frame(1, timeZoneId="Nowhere/Land", location=BERLIN)]))
     assert records[0].offset_time_original == "+01:00"
     assert any("'Nowhere/Land'" in w for w in warnings)
+
+
+# --- archive and correction ---------------------------------------------------------
+
+def test_export_is_kept_beside_the_scans_and_found_again(tmp_path, capsys):
+    export, scans, profile = _setup(tmp_path, _roll())
+    assert fs.main(["R64", "--profile", profile, "--write"]) == 0
+    archive = scans / "R64.exifnotes.zip"
+    assert archive.read_bytes() == export.read_bytes() and not list(scans.glob("*.afilm*"))
+    export.unlink()
+
+    settings = fs.load_profile(Path(profile))
+    assert fs.find_roll_export(scans, "64", settings) == archive
+    assert fs.has_roll_export(scans, "64", settings)
+    capsys.readouterr()
+    assert fs.main(["audit", "R64", "--profile", profile]) == 0
+    assert "2 fully stamped" in capsys.readouterr().out
+    fs.subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-dc:Title=Boat", "-EXIF:ISO=",
+                       *map(str, scans.glob("*.tif"))], check=True)
+    assert fs.main(["fill", "R64", "--profile", profile]) == 0
+    assert "2 of 2 file(s) would get additions" in capsys.readouterr().out
+    fs.subprocess.run(["exiftool", "-q", "-overwrite_original", "-Model=", *map(str, scans.glob("*.tif"))], check=True)
+    assert fs.main(["sheet", "R64", "--profile", profile, "--no-open"]) == 0
+    assert "Filled in from R64.exifnotes.zip: camera" in capsys.readouterr().out
+
+
+def test_correct_writes_into_the_exif_notes_json(tmp_path):
+    roll = _roll([_frame(1, shutter="B", pictureFilename="aaaa.jpg"), _frame(2, aperture=None)])
+    export = _write(tmp_path / "R64.zip", roll, ["aaaa.jpg"])
+    original = export.read_bytes()
+    for bad in ("1:shutter=B", "9:shutter=1/60", "1:shutter=30"):
+        assert fs.main(["correct", str(export), "2:aperture=8", bad]) == 1
+    assert export.read_bytes() == original and len(list(tmp_path.iterdir())) == 1
+
+    assert fs.main(["correct", str(export), '1:shutter=30"', "2:aperture=f/8"]) == 0
+    with zipfile.ZipFile(export) as zf:
+        assert zf.namelist() == ["R64 Kodak Gold.json", "aaaa.jpg"] and zf.read("aaaa.jpg") == b"picture aaaa.jpg"
+        saved = json.loads(zf.read("R64 Kodak Gold.json"))
+    roll["frames"][0]["shutter"], roll["frames"][1]["aperture"] = '30"', "8"
+    assert saved == roll
+    assert (tmp_path / "R64.zip.orig").read_bytes() == original
+    assert fs.main(["correct", str(export), "1:shutter=2.5"]) == 0  # Exif Notes marks seconds with a quote
+    assert json.loads(zipfile.ZipFile(export).read("R64 Kodak Gold.json"))["frames"][0]["shutter"] == '2.5"'

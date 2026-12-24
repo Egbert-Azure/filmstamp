@@ -344,13 +344,16 @@ def unreadable_values(roll: dict) -> list[str]:
 
 def correct_export(export_path: Path, changes: list[str]) -> list[str]:
     """Apply "<frame>:shutter=1/125" / "<frame>:aperture=f/8" changes to an export. All are
-    checked before anything is written; the first original is kept as "<name>.orig"."""
+    checked before anything is written; the first original is kept as "<name>.orig". The
+    export keeps its own format: Exif Notes has apertures without "f/" and marks seconds."""
     zipped = export_path.suffix.lower() == ".zip"
-    if zipped:
-        with zipfile.ZipFile(export_path) as zf:
-            roll = json.loads(zf.read("data.json").decode("utf-8"))
+    export_format, member, roll = read_export(export_path)
+    native = export_format == EXIF_NOTES
+    if native:
+        adapt_exif_notes(roll)  # stops when a frame number is not unique
+        frames = {str(f["count"]): f for f in roll["frames"]}
     else:
-        roll = json.loads(export_path.read_text(encoding="utf-8"))
+        frames = roll["frames"]
 
     done: list[str] = []
     for change in changes:
@@ -358,16 +361,19 @@ def correct_export(export_path: Path, changes: list[str]) -> list[str]:
         if not match:
             raise FilmstampError(f"Cannot read the change {change!r}: use <frame>:shutter=1/125 or <frame>:aperture=f/8.")
         frame, kind, value = match.group(1), match.group(2), match.group(3).strip()
-        if frame not in roll.get("frames", {}):
+        if frame not in frames:
             raise FilmstampError(f"The export has no frame {frame}.")
         field_name, label, parse = _CORRECTABLE[kind]
         if kind == "aperture" and not value.startswith("f/"):
             value = f"f/{value}"
-        parse(value)
-        done.append(f"Frame {frame}: {label} {roll['frames'][frame].get(field_name)!r} -> {value!r}")
-        roll["frames"][frame][field_name] = value
+        parsed = parse(value)
+        if native:
+            field_name = kind
+            value = value.removeprefix("f/") if kind == "aperture" else parsed if "/" in parsed else f'{parsed}"'
+        done.append(f"Frame {frame}: {label} {frames[frame].get(field_name)!r} -> {value!r}")
+        frames[frame][field_name] = value
 
-    data = json.dumps(roll, indent=2, ensure_ascii=False).encode("utf-8")
+    data = json.dumps(roll, indent=4 if native else 2, ensure_ascii=False).encode("utf-8")
     backup = export_path.with_name(export_path.name + ".orig")
     if not backup.exists():
         shutil.copy2(export_path, backup)
@@ -375,7 +381,7 @@ def correct_export(export_path: Path, changes: list[str]) -> list[str]:
     if zipped:
         with zipfile.ZipFile(export_path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
             for info in src.infolist():
-                dst.writestr(info, data if info.filename == "data.json" else src.read(info))
+                dst.writestr(info, data if info.filename == member else src.read(info))
     else:
         tmp.write_bytes(data)
     os.replace(tmp, export_path)
@@ -1571,27 +1577,39 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def archive_export(export_path: Path, scan_folder: Path, roll_number: str | None) -> tuple[Path, str]:
-    """Copy the afilm export zip beside the scans as R##.afilm.zip and verify the copy
-    by hash. Never overwrites: an identical archive is left alone, and a differing
-    re-export is kept alongside as R##.afilm.<timestamp>.zip. Returns (path, status)
+def archived_export(folder: Path, folder_roll: str) -> Path | None:
+    """The export kept beside the scans, R##.afilm.zip or R##.exifnotes.zip."""
+    for export_format in (AFILM, EXIF_NOTES):
+        found = sorted(folder.glob(f"R{folder_roll}.{export_format}*.zip"))
+        if found:
+            return found[-1]
+    return None
+
+
+def archive_export(
+    export_path: Path, scan_folder: Path, roll_number: str | None, export_format: str = AFILM
+) -> tuple[Path, str]:
+    """Copy the export zip beside the scans as R##.afilm.zip or R##.exifnotes.zip and verify
+    the copy by hash. Never overwrites: an identical archive is left alone, and a differing
+    re-export is kept alongside as R##.<format>.<timestamp>.zip. Returns (path, status)
     with status one of 'archived', 'already-archived'."""
     stem = f"R{roll_number}" if roll_number else re.sub(r"[^\w.-]+", "_", scan_folder.name).strip("._") or "roll"
+    stem = f"{stem}.{export_format}"
     source_hash = _sha256(export_path)
 
-    existing = sorted(scan_folder.glob(f"{stem}.afilm*.zip"))
+    existing = sorted(scan_folder.glob(f"{stem}*.zip"))
     for candidate in existing:
         if _sha256(candidate) == source_hash:
             return candidate, "already-archived"
 
-    target = scan_folder / f"{stem}.afilm.zip"
+    target = scan_folder / f"{stem}.zip"
     if target.exists():
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        target = scan_folder / f"{stem}.afilm.{stamp}.zip"
+        target = scan_folder / f"{stem}.{stamp}.zip"
         n = 0
         while target.exists():
             n += 1
-            target = scan_folder / f"{stem}.afilm.{stamp}-{n}.zip"
+            target = scan_folder / f"{stem}.{stamp}-{n}.zip"
 
     tmp = _temp_sibling(target)
     try:
@@ -2516,9 +2534,9 @@ def find_roll_export(folder: Path, folder_roll: str, profile: dict) -> Path | No
     """The afilm export for a roll that was never stamped: the archived copy beside the
     scans first (§4.3), then the landing zone. None when there is none; several in the
     landing zone stop with their names."""
-    archived = sorted(folder.glob(f"R{folder_roll}.afilm*.zip"))
+    archived = archived_export(folder, folder_roll)
     if archived:
-        return archived[-1]
+        return archived
     downloads = profile.get("downloads_dir")
     if downloads and export_candidates(f"R{folder_roll}", Path(downloads).expanduser()):
         return resolve_export_shorthand(f"R{folder_roll}", Path(downloads).expanduser())
@@ -2527,13 +2545,23 @@ def find_roll_export(folder: Path, folder_roll: str, profile: dict) -> Path | No
 
 def has_roll_export(folder: Path | None, folder_roll: str, profile: dict) -> bool:
     """Whether any afilm export for the roll is archived beside the scans or downloaded."""
-    if folder is not None and any(folder.glob(f"R{folder_roll}.afilm*.zip")):
+    if folder is not None and archived_export(folder, folder_roll):
         return True
     downloads = profile.get("downloads_dir")
     if not downloads:
         return False
     require_readable(Path(downloads).expanduser())
     return bool(export_candidates(f"R{folder_roll}", Path(downloads).expanduser()))
+
+
+def finished_roll_export(shorthand: str, folder: Path, downloads_dir: Path) -> Path:
+    """The export for audit and fill: the one in Downloads, else the one kept beside the scans."""
+    require_readable(downloads_dir)
+    if not export_candidates(shorthand, downloads_dir):
+        archived = archived_export(folder, shorthand[1:])
+        if archived:
+            return archived
+    return resolve_export_shorthand(shorthand, downloads_dir)
 
 
 def read_export_roll(export_path: Path) -> dict:
@@ -3121,7 +3149,9 @@ def run(args: argparse.Namespace) -> int:
             # §4.3: only after a fully verified write, and only from a real export zip.
             if args.export.suffix.lower() == ".zip":
                 try:
-                    archive_path, status = archive_export(args.export, args.scan_folder, roll_number)
+                    archive_path, status = archive_export(
+                        args.export, args.scan_folder, roll_number, roll.get("sourceFormat", AFILM)
+                    )
                 except (FilmstampError, OSError) as exc:
                     # The write itself is done and verified; say so, with a distinct exit
                     # code, so nobody re-stamps correct files because of a failed copy.
@@ -3281,9 +3311,9 @@ def run_audit(argv: list[str]) -> int:
         downloads = profile.get("downloads_dir")
         if not downloads:
             raise FilmstampError("Profile is missing required top-level 'downloads_dir'.")
-        export_path = resolve_export_shorthand(shorthand, Path(downloads).expanduser())
         if folder is None:
             folder = resolve_scan_folder_shorthand(shorthand, safety_root)
+        export_path = finished_roll_export(shorthand, folder, Path(downloads).expanduser())
     elif folder is None:
         raise FilmstampError("A folder is required unless the first argument is a roll shorthand like 'R49'.")
     validate_scan_path(folder, safety_root)
@@ -3653,10 +3683,10 @@ def run_fill(argv: list[str]) -> int:
         downloads = profile.get("downloads_dir")
         if not downloads:
             raise FilmstampError("Profile is missing required top-level 'downloads_dir'.")
-        if not manual:
-            export_path = resolve_export_shorthand(shorthand, Path(downloads).expanduser())
         if folder is None:
             folder = resolve_scan_folder_shorthand(shorthand, safety_root)
+        if not manual:
+            export_path = finished_roll_export(shorthand, folder, Path(downloads).expanduser())
     elif folder is None:
         raise FilmstampError("A folder is required unless the first argument is a roll shorthand like 'R49'.")
     validate_scan_path(folder, safety_root)
