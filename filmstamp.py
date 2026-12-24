@@ -1602,13 +1602,20 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _kept_version(path: Path) -> tuple[str, int]:
+    """Sorts kept exports by age: the unstamped name is the first copy, then come
+    .<timestamp> and, within one second, .<timestamp>-<n>."""
+    match = re.search(r"\.(\d{8}-\d{6})(?:-(\d+))?\.zip$", path.name)
+    return (match.group(1), int(match.group(2) or 0)) if match else ("", 0)
+
+
 def archived_export(folder: Path, folder_roll: str, preferred: str = AFILM) -> Path | None:
-    """The export kept beside the scans, R##.afilm.zip or R##.exifnotes.zip; with both, the
-    preferred format."""
+    """The newest export kept beside the scans, R##.afilm[.<timestamp>].zip or
+    R##.exifnotes[.<timestamp>].zip; with both formats, the preferred one."""
     for export_format in sorted((AFILM, EXIF_NOTES), key=lambda f: f != preferred):
-        found = sorted(folder.glob(f"R{folder_roll}.{export_format}*.zip"))
+        found = list(folder.glob(f"R{folder_roll}.{export_format}*.zip"))
         if found:
-            return found[-1]
+            return max(found, key=_kept_version)
     return None
 
 

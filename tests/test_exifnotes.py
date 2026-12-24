@@ -434,3 +434,32 @@ def test_film_log_setting_is_checked_and_defaults_to_afilm(tmp_path, capsys):
     root = Path(fs.__file__).resolve().parent
     for name in ("roll-profile.example.toml", "templates/profile-starter.toml"):
         assert '\nfilm_log = "afilm"' in (root / name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", ["afilm", "exifnotes"])
+def test_the_newest_kept_export_is_used(tmp_path, kind, capsys):
+    export, scans, profile = _setup(tmp_path, _roll())
+    export.unlink()
+    settings = fs.load_profile(Path(profile))
+
+    def keep(name, aperture):
+        path = scans / f"R64.{kind}{name}.zip"
+        if kind == "exifnotes":
+            return _write(path, _roll([_frame(1, aperture=aperture), _frame(2)]))
+        roll = json.loads(json.dumps(AFILM_ROLL))
+        roll["frames"]["1"]["aperture"] = f"f/{aperture}"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("data.json", json.dumps(roll))
+        return path
+
+    for name in ("", ".20260301-090000", ".20260302-090000", ".20260302-090000-2", ".20260302-090000-10"):
+        newest = keep(name, "16")
+        assert fs.archived_export(scans, "64", kind) == newest
+        assert fs.find_roll_export(scans, "64", settings) == newest
+        assert fs.finished_roll_export("R64", scans, export.parent, "afilm") == newest
+
+    keep(".20260303-090000", "4.5")
+    scan = scans / "Pentacon Six R64 001.tif"
+    fs.subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-dc:Title=Boat", str(scan)], check=True)
+    assert fs.main(["fill", "R64", "--profile", profile, "--write"]) == 0
+    assert fs.read_tags_for_verification([scan])[scan.name]["FNumber"] == 4.5
