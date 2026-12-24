@@ -123,7 +123,7 @@ The second line turns on a check that refuses to push your private words. List t
 
 ## Getting a zip out of Exif Notes
 
-The reference photos come along only in a zip of the whole roll. As far as this project knows, no released Exif Notes makes one yet ([#79](https://github.com/tommi1hirvonen/ExifNotes/issues/79)). The [roll-zip-export branch of a fork](https://github.com/Egbert-Azure/ExifNotes/tree/roll-zip-export) adds the export **JSON + photos (zip)**.
+The reference photos come along only in a zip of the whole roll. That export is not in a released Exif Notes yet: it is proposed there and waiting for review ([pull request #85](https://github.com/tommi1hirvonen/ExifNotes/pull/85)). filmstamp already reads it, so it is ready when a new version includes it. Until then, the [roll-zip-export branch of a fork](https://github.com/Egbert-Azure/ExifNotes/tree/roll-zip-export) has the export **JSON + photos (zip)**, if you build the app yourself.
 
 A plain Exif Notes JSON export, without photos, works in the Terminal:
 
