@@ -164,7 +164,10 @@ final class FilmLog: ObservableObject {
 
 struct Resolved {
     var roll: String
-    var export: String?
+    var export: String?        // for Stamp
+    var fillExport: String?    // for Fill: also the copy kept beside the scans
+    var sheetExport: String?   // for the contact sheet, when the scans lack something
+    var bothFormats: Bool      // the roll has an afilm and an Exif Notes export
     var scanFolder: String?
     var noExport: Bool
     var errors: [String]
@@ -454,17 +457,28 @@ func loadGear() async -> (cameras: [CameraOption], films: [FilmOption]) {
     return (cameras, films)
 }
 
-func resolveRoll(_ roll: String) async -> Resolved? {
-    let r = await Tool.run(["resolve", roll])
+/// `dropped` is an export given by hand; it counts when the tool looks for both formats.
+func resolveRoll(_ roll: String, dropped: String? = nil) async -> Resolved? {
+    let r = await Tool.run(["resolve", roll] + (dropped.map { ["--export", $0] } ?? []))
     guard r.status == 0, let data = r.out.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
     return Resolved(
         roll: obj["roll"] as? String ?? roll,
         export: obj["export"] as? String,
+        fillExport: obj["fill_export"] as? String,
+        sheetExport: obj["sheet_export"] as? String,
+        bothFormats: obj["both_formats"] as? Bool ?? false,
         scanFolder: obj["scan_folder"] as? String,
         noExport: obj["no_export"] as? Bool ?? false,
         errors: obj["errors"] as? [String] ?? []
     )
+}
+
+/// Which export is used, for a roll that has one of each film log app; nil for any other roll.
+func exportNote(bothFormats: Bool, used: String?, dropped: Bool) -> String? {
+    guard bothFormats, let used else { return nil }
+    return "This roll has an afilm and an Exif Notes export. Used here: \(used)"
+        + (dropped ? " (the one you dropped)." : ". To use the other one, drop its zip here.")
 }
 
 /// Roll shorthand and (for a dropped zip or folder) which path was dropped.
@@ -642,6 +656,9 @@ final class StampModel: ObservableObject, BusyModel {
 
     var exportPath: String? { exportOverride ?? resolved?.export }
     var folderPath: String? { folderOverride ?? resolved?.scanFolder }
+    var note: String? {
+        exportNote(bothFormats: resolved?.bothFormats ?? false, used: exportPath, dropped: exportOverride != nil)
+    }
     var currentKey: String { "\(exportPath ?? "")|\(folderPath ?? "")|\(lensArgs.joined(separator: " "))" }
     /// --lens arguments for the picks made so far, one per lens.
     var lensArgs: [String] {
@@ -699,7 +716,7 @@ final class StampModel: ObservableObject, BusyModel {
     func refresh() async {
         guard isShorthand(rollID), busy == nil else { return }   // one tool run at a time
         busy = "Looking for the files…"
-        resolved = await resolveRoll(rollID)
+        resolved = await resolveRoll(rollID, dropped: exportOverride)
         busy = nil
         guard let r = resolved else {
             checkMessage = .error; checkText = "Could not run the filmstamp tool."; return
@@ -829,6 +846,7 @@ struct StampView: View {
                 pathLine("roll export", m.exportPath)
                 pathLine("scan folder", m.folderPath)
             }
+            if let note = m.note { Banner(kind: .info, text: note) }
             if let busy = m.busy { ProgressView(busy).controlSize(.small) }
             Banner(kind: m.checkMessage, text: m.checkText.isEmpty ? filmLog.rollHint : m.checkText)
             if !m.lensFrames.isEmpty { lensPicker }
@@ -1128,8 +1146,13 @@ final class SheetModel: ObservableObject, BusyModel {
             let r = await resolveRoll(asked)
             if Task.isCancelled || asked != rollID { return }   // superseded by a newer roll
             folder = r?.scanFolder
-            message = folder == nil ? (.error, (r?.errors.last ?? "Roll folder not found.")) : (.info, "Ready.")
+            message = folder == nil ? (.error, (r?.errors.last ?? "Roll folder not found.")) : (.info, "Ready." + Self.exportText(r))
         }
+    }
+
+    private static func exportText(_ r: Resolved?) -> String {
+        guard let r, r.bothFormats, let used = r.sheetExport else { return "" }
+        return " This roll has an afilm and an Exif Notes export. If the scans lack the camera, film or year, it is read from \(used)."
     }
 
     func make(replace: Bool) async {
@@ -1214,7 +1237,7 @@ struct SheetView: View {
 /// exactly this roll and folder. There is no --force.
 @MainActor
 final class FillModel: ObservableObject, BusyModel {
-    nonisolated static let hint = "Rolls already in Lightroom: type a roll number like R1, or drop the roll folder. New rolls go to Stamp."
+    nonisolated static let hint = "Rolls already in Lightroom: type a roll number like R1, or drop the export zip or the roll folder. New rolls go to Stamp."
 
     @Published var roll = ""
     @Published var folder: String?
@@ -1228,7 +1251,11 @@ final class FillModel: ObservableObject, BusyModel {
     @Published var manual = false
     @Published var bad: [BadValue] = []
     @Published var unknown: UnknownGear?
-    private var export: String?
+    /// The export fill reads: the dropped one, else the one the tool finds.
+    @Published var export: String?
+    @Published var exportDropped = false
+    @Published private var bothFormats = false
+    var note: String? { manual ? nil : exportNote(bothFormats: bothFormats, used: export, dropped: exportDropped) }
     @Published var camera = ""
     @Published var film = ""
     @Published var lens = ""
@@ -1241,7 +1268,7 @@ final class FillModel: ObservableObject, BusyModel {
     private var task: Task<Void, Never>?
 
     var rollID: String { roll.trimmingCharacters(in: .whitespaces).uppercased() }
-    var currentKey: String { "\(rollID)|\(folder ?? "")|\(manual ? "\(camera)|\(film)|\(lens)" : "")" }
+    var currentKey: String { "\(rollID)|\(export ?? "")|\(folder ?? "")|\(manual ? "\(camera)|\(film)|\(lens)" : "")" }
     var fixedLens: Bool { cameras.first { $0.key == camera }?.fixedLens ?? false }
     var canWrite: Bool { busy == nil && folder != nil && checkedKey == currentKey && pending > 0 && !written }
 
@@ -1256,47 +1283,53 @@ final class FillModel: ObservableObject, BusyModel {
         task = Task {
             try? await Task.sleep(nanoseconds: 450_000_000)
             if Task.isCancelled { return }
-            let asked = rollID
-            let r = await resolveRoll(asked)
-            if Task.isCancelled || asked != rollID { return }   // superseded by a newer roll
-            folder = r?.scanFolder
-            guard folder != nil else {
-                message = (.error, r?.errors.last ?? "Roll folder not found.")
-                return
-            }
-            export = r?.export
-            await start(noExport: r?.noExport ?? false)
+            await find()
         }
     }
 
     func apply(_ d: Dropped) {
         guard busy == nil else { return }   // a tool run is in flight; ignore the drop
         task?.cancel()
+        // A zip and a folder dropped one after the other for the same roll belong together.
+        let sameRoll: Bool
+        switch d { case .folder(let r, _), .export(let r, _): sameRoll = r == overrideRoll }
+        var droppedExport = sameRoll && exportDropped ? export : nil
+        var droppedFolder = sameRoll ? folder : nil
         switch d {
-        case .folder(let r, let p):
-            roll = r; overrideRoll = r; folder = p
-            reset()
-            task = Task {
-                let found = await resolveRoll(r)
-                if Task.isCancelled || r != rollID { return }
-                export = found?.export
-                await start(noExport: found?.noExport ?? false)
-            }
-        case .export(let r, _):
-            roll = r
-            rollEdited()
+        case .folder(let r, let p): roll = r; overrideRoll = r; droppedFolder = p
+        case .export(let r, let p): roll = r; overrideRoll = r; droppedExport = p
         }
+        folder = droppedFolder
+        reset()
+        export = droppedExport; exportDropped = droppedExport != nil
+        task = Task { await find() }
+    }
+
+    /// Looks up what was not dropped, then starts the dry run.
+    private func find() async {
+        let asked = rollID
+        let r = await resolveRoll(asked, dropped: exportDropped ? export : nil)
+        if Task.isCancelled || asked != rollID { return }   // superseded by a newer roll
+        folder = folder ?? r?.scanFolder
+        guard folder != nil else {
+            message = (.error, r?.errors.last ?? "Roll folder not found.")
+            return
+        }
+        if !exportDropped { export = r?.fillExport }
+        bothFormats = r?.bothFormats ?? false
+        await start(noExport: !exportDropped && (r?.noExport ?? false))
     }
 
     private func reset() {
         checkedKey = nil; pending = 0; written = false; log = ""
         manual = false; camera = ""; film = ""; lens = ""
-        bad = []; export = nil; unknown = nil
+        bad = []; unknown = nil
+        export = nil; exportDropped = false; bothFormats = false
         message = (.info, isShorthand(rollID) ? "Looking for the roll folder…" : Self.hint)
     }
 
     private var args: [String] {
-        var a = ["fill", rollID, folder ?? ""]
+        var a = ["fill", manual ? rollID : export ?? rollID, folder ?? ""]
         if manual {
             a += ["--camera", camera, "--film", film]
             if !lens.isEmpty && !fixedLens { a += ["--lens", lens] }
@@ -1375,6 +1408,7 @@ final class FillModel: ObservableObject, BusyModel {
 
 struct FillView: View {
     @StateObject private var m = FillModel()
+    @ObservedObject private var filmLog = FilmLog.shared
     @StateObject private var targeted = Local(false)
     @StateObject private var problems = Local(Tool.problems())
 
@@ -1388,7 +1422,7 @@ struct FillView: View {
                     .frame(width: 120)
                     .onChange(of: m.roll) { m.rollEdited() }
                     .disabled(m.busy != nil)
-                DropZone(label: "or drop the roll folder here", targeted: $targeted.value)
+                DropZone(label: "or drop the \(filmLog.name) zip / the roll folder here", targeted: $targeted.value)
                     .onDrop(of: [.fileURL], isTargeted: $targeted.value) { providers in
                         guard m.busy == nil else { return false }
                         return loadDroppedURL(providers) { url in if let d = classifyDrop(url) { m.apply(d) } }
@@ -1400,6 +1434,14 @@ struct FillView: View {
                 Text("roll folder").foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
                 Text(m.folder ?? "—").font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
             }
+            if let export = m.export {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle").foregroundStyle(Color.green)
+                    Text("roll export").foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+                    Text(export).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            if let note = m.note { Banner(kind: .info, text: note) }
             if m.manual {
                 HStack(spacing: 14) {
                     Picker("Camera", selection: $m.camera) {

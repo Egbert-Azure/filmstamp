@@ -463,3 +463,30 @@ def test_the_newest_kept_export_is_used(tmp_path, kind, capsys):
     fs.subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-dc:Title=Boat", str(scan)], check=True)
     assert fs.main(["fill", "R64", "--profile", profile, "--write"]) == 0
     assert fs.read_tags_for_verification([scan])[scan.name]["FNumber"] == 4.5
+
+
+def test_resolve_names_the_export_each_command_uses(tmp_path, capsys):
+    native, scans, profile = _setup(tmp_path, _roll([_frame(1, shutter="B"), _frame(2)]))
+
+    def resolved(*extra):
+        capsys.readouterr()
+        assert fs.main(["resolve", "R64", "--profile", profile, *extra]) == 0
+        found = json.loads(capsys.readouterr().out)
+        return [found[k] and Path(found[k]).name for k in ("export", "fill_export", "sheet_export")], found["both_formats"]
+
+    assert resolved() == (["R64.zip"] * 3, False)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    dropped = _afilm(elsewhere / "R64.zip")
+    assert resolved("--export", str(dropped)) == (["R64.zip"] * 3, True)
+
+    kept = _afilm(scans / "R64.afilm.zip")
+    assert resolved() == (["R64.zip", "R64.zip", "R64.afilm.zip"], True)
+    _afilm(native.with_name("R64 Kodak Gold.zip"))
+    assert resolved() == (["R64 Kodak Gold.zip", "R64 Kodak Gold.zip", "R64.afilm.zip"], True)
+
+    for path in native.parent.iterdir():
+        path.unlink()
+    assert resolved() == ([None, "R64.afilm.zip", "R64.afilm.zip"], False)
+    kept.unlink()
+    assert resolved() == ([None, None, None], False)

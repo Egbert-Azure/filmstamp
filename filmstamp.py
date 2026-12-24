@@ -2597,6 +2597,21 @@ def finished_roll_export(shorthand: str, folder: Path, downloads_dir: Path, pref
     return resolve_export_shorthand(shorthand, downloads_dir, preferred)
 
 
+def has_both_formats(shorthand: str, folder: Path | None, downloads_dir: Path, given: Path | None) -> bool:
+    """Whether the roll has an afilm and an Exif Notes export among those in Downloads, those
+    kept beside the scans and the one given by path."""
+    paths = export_candidates(shorthand, downloads_dir) + ([given] if given else [])
+    if folder is not None:
+        paths += [p for f in (AFILM, EXIF_NOTES) if (p := archived_export(folder, shorthand[1:], f))]
+    formats = set()
+    for path in paths:
+        try:
+            formats.add(read_export(path)[0])
+        except (FilmstampError, OSError):
+            continue
+    return len(formats) == 2
+
+
 def read_export_roll(export_path: Path) -> dict:
     roll, _, tmpdir = load_export(export_path)
     if tmpdir is not None:
@@ -4229,14 +4244,17 @@ def run_gear(argv: list[str]) -> int:
 
 
 def run_resolve(argv: list[str]) -> int:
-    """Print, as JSON, which export zip and scan folder a roll shorthand resolves to."""
+    """Print, as JSON, which scan folder a roll shorthand resolves to and which export each
+    command uses: "export" for stamping, "fill_export" and "sheet_export"."""
     parser = argparse.ArgumentParser(prog="filmstamp resolve", description="Resolve R## to its export and folder.")
     parser.add_argument("roll")
+    parser.add_argument("--export", type=Path, default=None, help="an export given by path, counted in both_formats")
     parser.add_argument("--profile", type=Path, default=default_profile_path())
     args = parser.parse_args(argv)
     profile = load_profile(args.profile)
     shorthand = args.roll.upper()
-    result: dict = {"roll": shorthand, "export": None, "scan_folder": None, "no_export": False, "errors": []}
+    result: dict = {"roll": shorthand, "export": None, "fill_export": None, "sheet_export": None,
+                    "both_formats": False, "scan_folder": None, "no_export": False, "errors": []}
     if not ROLL_SHORTHAND_RE.match(shorthand):
         result["errors"].append(f"{args.roll!r} is not a roll shorthand like 'R49'.")
     else:
@@ -4260,6 +4278,19 @@ def run_resolve(argv: list[str]) -> int:
             result["no_export"] = not has_roll_export(folder, shorthand[1:], profile)
         except FilmstampError as exc:
             result["errors"].append(str(exc))
+        if profile.get("downloads_dir"):
+            downloads_dir = Path(profile["downloads_dir"]).expanduser()
+            result["both_formats"] = has_both_formats(shorthand, folder, downloads_dir, args.export)
+            if folder is not None:
+                for name, lookup in (
+                    ("fill_export", lambda: finished_roll_export(shorthand, folder, downloads_dir, film_log(profile))),
+                    ("sheet_export", lambda: find_roll_export(folder, shorthand[1:], profile)),
+                ):
+                    try:
+                        found = lookup()
+                    except FilmstampError:
+                        continue  # none or several: the command itself says so
+                    result[name] = str(found) if found else None
     print(json.dumps(result))
     return 0
 
