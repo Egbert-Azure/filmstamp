@@ -23,6 +23,7 @@ import zlib
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from fractions import Fraction
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -199,11 +200,15 @@ def parse_aperture(raw: str) -> float:
 
 _FRACTION_RE = re.compile(r"^\d+/\d+$")
 _BARE_INT_RE = re.compile(r"^\d+$")
+_SECONDS_RE = re.compile(r"^(\d+(?:\.\d+)?)[\"\u201c\u201d\u2033]$")  # 4" or 0.5"; typed quotes may be curly
 
 
 def parse_shutter(raw: str) -> str:
     if _FRACTION_RE.match(raw):
         return raw
+    seconds = _SECONDS_RE.match(raw)
+    if seconds and float(seconds.group(1)) > 0:
+        return seconds.group(1)
     if "." in raw:
         try:
             float(raw)
@@ -218,16 +223,22 @@ def parse_shutter(raw: str) -> str:
             "confirm the afilm format and extend this rule."
         )
     raise FilmstampError(
-        f"Malformed shutterSpeed {raw!r}: expected 'N/M' or a decimal seconds value."
+        f"Malformed shutterSpeed {raw!r}: expected 'N/M', a decimal seconds value or seconds like 4\"."
     )
 
 
+_STOPS_RE = re.compile(r"^([+-]?)(?:(\d+)(?: (\d+/[1-9]\d*))?|(\d+/[1-9]\d*))$")
+
+
 def parse_iso(iso: int, pull_push: str) -> int:
-    try:
-        stops = int(pull_push)
-    except ValueError as exc:
-        raise FilmstampError(f"Malformed pullPush {pull_push!r}: expected an integer string.") from exc
-    return round(iso * (2 ** stops))
+    """The film speed pushed or pulled by "1", "-2", "+1 1/3" or "-2/3" stops, calculated
+    exactly rather than taken from the usual series: 400 pushed 1 1/3 is 1008."""
+    match = _STOPS_RE.match(pull_push)
+    if not match:
+        raise FilmstampError(f"Malformed pullPush {pull_push!r}: expected stops like '1', '-2' or '+1 1/3'.")
+    sign, whole, part, fraction = match.groups()
+    stops = Fraction(whole or 0) + Fraction(part or fraction or 0)
+    return round(iso * 2 ** float(-stops if sign == "-" else stops))
 
 
 def gps_tags(location: tuple[float, float] | None) -> dict | None:
@@ -256,7 +267,9 @@ class FrameSource:
     note: str
     location: tuple[float, float] | None
     filters: tuple[str, ...] = ()  # [filters] names, from the note or else the lens field
-    filter_from_note: bool = False  # the note settles the filter, even as "none"
+    filter_from_note: bool = False  # the note or the recorded filter list settles it, even as "none"
+    zone_name: str = ""  # the time zone recorded with the frame
+    remarks: tuple[str, ...] = ()  # warnings about what the log says of this frame
 
 
 def filter_in_lens_field(raw: str, profile: dict) -> str:
@@ -282,6 +295,34 @@ def filters_in_note(note: str, profile: dict) -> tuple[tuple[str, ...], bool]:
         elif re.search(r"(?<!\w)" + pattern, text):
             named.append(name)
     return tuple(named), settled or bool(named)
+
+
+def recorded_filters(number: str, frame: dict, profile: dict) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(filters from the frame's filter list, warnings). A filter counts when its model, or
+    make and model, is a name or a key in [filters]. Accessories only give a warning."""
+    named: list[str] = []
+    remarks: list[str] = []
+    for item in frame.get("filters", []):
+        if item["type"] != "Filter":
+            kind = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", item["type"]).lower()
+            remarks.append(
+                f"Frame {number}: {kind} {item['full_name']!r} was on the lens and is not written; "
+                "aperture and focal length are those of the lens alone."
+            )
+            continue
+        spellings = {normalize_gear(item["full_name"]), normalize_gear(item["model"])} - {""}
+        match = next(
+            (f["name"] for key, f in profile.get("filters", {}).items()
+             if f.get("name") and spellings & {normalize_gear(key), normalize_gear(f["name"])}), None,
+        )
+        if match is None:
+            remarks.append(
+                f"Frame {number}: the recorded filter {item['full_name']!r} is not in [filters]; "
+                "no filter read from it."
+            )
+        elif match not in named:
+            named.append(match)
+    return tuple(named), tuple(remarks)
 
 
 _CORRECTABLE = {"shutter": ("shutterSpeed", "shutter speed", parse_shutter),
@@ -348,7 +389,7 @@ def load_frames(roll: dict, profile: dict | None = None) -> list[FrameSource]:
     if unreadable:
         raise FilmstampError(
             "\n".join(unreadable) + "\nCorrect them in the export: filmstamp correct R## "
-            "<frame>:shutter=1/125 <frame>:aperture=f/5.6"
+            "<frame>:shutter=1/125 <frame>:aperture=f/5.6\nSeconds are written with a quote: 4\" or 0.5\"."
         )
     sources = []
     for key, f in roll.get("frames", {}).items():
@@ -360,8 +401,17 @@ def load_frames(roll: dict, profile: dict | None = None) -> list[FrameSource]:
         except ValueError as exc:
             raise FilmstampError(f"Malformed date {raw_date!r} on frame {key}.") from exc
         lens_name = f.get("lensName", "")
+        if profile and "lensGear" in f:
+            lens_name = match_gear("lens", f["lensGear"], profile.get("lenses", {}), "lens_serial")
         lens_filter = filter_in_lens_field(lens_name, profile) if profile else ""
         noted, from_note = filters_in_note(f.get("note", ""), profile) if profile else ((), False)
+        listed, remarks = recorded_filters(key, f, profile) if profile else ((), ())
+        if listed:
+            noted, from_note = listed, True
+        zone_name = f.get("timeZoneId", "")
+        if zone_name and not is_zone(zone_name):
+            remarks += (f"Frame {key}: the recorded time zone {zone_name!r} is not known; not used.",)
+            zone_name = ""
         sources.append(
             FrameSource(
                 number=int(key),
@@ -373,6 +423,8 @@ def load_frames(roll: dict, profile: dict | None = None) -> list[FrameSource]:
                 date_local=date_local,
                 note=f.get("note", ""),
                 location=location,
+                zone_name=zone_name,
+                remarks=remarks,
             )
         )
     sources.sort(key=lambda fr: fr.number)
@@ -385,6 +437,7 @@ def load_frames(roll: dict, profile: dict | None = None) -> list[FrameSource]:
 
 METHOD_LABELS = {
     "tz-override": "--tz override",
+    "recorded": "recorded in the log",
     "derived": "derived from GPS",
     "profile-default": "profile default",
 }
@@ -397,6 +450,14 @@ class DayZone:
     derived: bool
     mismatch: bool
     method: str  # one of METHOD_LABELS
+
+
+def is_zone(name: str) -> bool:
+    try:
+        ZoneInfo(name)
+    except Exception:  # unknown, malformed, or a folder of the zone database
+        return False
+    return True
 
 
 _timezone_finder: TimezoneFinder | None = None
@@ -430,6 +491,18 @@ def resolve_day_zones(
 
     results: dict[date, DayZone] = {}
     for day, day_frames in sorted(by_day.items()):
+        recorded = [f.zone_name for f in sorted(day_frames, key=lambda f: f.date_local) if f.zone_name]
+        if recorded:
+            if len(set(recorded)) > 1:
+                warnings.append(
+                    f"{day.isoformat()}: frames recorded in several time zones "
+                    f"({', '.join(sorted(set(recorded)))}); each frame keeps its own."
+                )
+            results[day] = DayZone(
+                zone=ZoneInfo(recorded[0]), zone_name=recorded[0], derived=False,
+                mismatch=recorded[0] != fallback_name, method="recorded",
+            )
+            continue
         zone_name = fallback_name
         derived = False
         if derive_enabled:
@@ -732,6 +805,7 @@ def build_frame_records(
     emit_filter = profile.get("keywords", {}).get("emit_filter", True)
 
     for src in sources:
+        warnings.extend(src.remarks)
         if not src.filter_from_note and re.search(r"\bfilters?\b", normalize_gear(src.note)):
             warnings.append(
                 f"Frame {src.number}: the note {src.note.strip()!r} mentions a filter that is "
@@ -748,7 +822,16 @@ def build_frame_records(
     day_zones, tz_warnings = resolve_day_zones(sources, profile, tz_override)
     warnings.extend(tz_warnings)
 
+    def zone_for(src: FrameSource) -> ZoneInfo:
+        day_zone = day_zones[src.date_local.date()]
+        return ZoneInfo(src.zone_name) if src.zone_name and day_zone.method == "recorded" else day_zone.zone
+
     threshold = profile["time"].get("burst_threshold_seconds", 15)
+    if is_exif_notes(roll) and not roll["iso"]:
+        raise FilmstampError(
+            "The export has no ISO, neither on the roll nor on its film stock. Set the roll's ISO in "
+            "Exif Notes and export it again."
+        )
     iso = parse_iso(_require(roll, "iso", "on the roll"), _require(roll, "pullPush", "on the roll"))
 
     records: list[FrameRecord] = []
@@ -787,8 +870,8 @@ def build_frame_records(
         exposure_time = parse_shutter(src.shutter_speed)
 
         day_zone = day_zones[src.date_local.date()]
-        stamp, offset_str, subsec = format_capture_time(src.date_local, day_zone.zone)
-        if day_zone.mismatch:
+        stamp, offset_str, subsec = format_capture_time(src.date_local, zone_for(src))
+        if day_zone.mismatch and day_zone.derived:
             flags.append("TZ-DERIVED")
 
         gps = gps_tags(src.location)
@@ -856,9 +939,7 @@ def build_frame_records(
         zone_src = prev_src or next_src
         lens_key, lens, _ = lens_for(zone_src)
         unknown_lens = "" if lens_key else zone_src.lens_name.strip()
-        day_zone = day_zones.get(zone_src.date_local.date())
-        zone = day_zone.zone if day_zone else ZoneInfo(profile["time"]["timezone"])
-        stamp, offset_str, subsec = format_capture_time(dt, zone)
+        stamp, offset_str, subsec = format_capture_time(dt, zone_for(zone_src))
         records.append(
             FrameRecord(
                 frame_number=number,
@@ -1007,18 +1088,175 @@ def resolve_scan_folder_shorthand(shorthand: str, safety_root: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# afilm export loading
+# Export loading. The rest of the tool works on the shape of an afilm data.json; an
+# Exif Notes export is converted to it here.
 # ---------------------------------------------------------------------------
 
+AFILM = "afilm"
+EXIF_NOTES = "exifnotes"
+NOT_RECORDED = "not recorded"  # stands in for a missing aperture or shutter speed, and is not readable
+
+
+def read_export(export_path: Path) -> tuple[str, str, dict]:
+    """(format, name of the JSON inside the zip, its contents), told from the contents: a
+    data.json with a frames object is afilm, a single top-level .json with a frames list is
+    Exif Notes. For a bare .json file the name is empty."""
+    try:
+        if export_path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(export_path) as zf:
+                names = [n for n in zf.namelist() if n.lower().endswith(".json") and "/" not in n]
+                member = "data.json" if "data.json" in names else names[0] if len(names) == 1 else ""
+                raw = json.loads(zf.read(member).decode("utf-8")) if member else None
+        else:
+            names, member = [], ""
+            raw = json.loads(export_path.read_text(encoding="utf-8"))
+    except (zipfile.BadZipFile, ValueError):
+        raw = None
+    frames = raw.get("frames") if isinstance(raw, dict) else None
+    if isinstance(frames, dict) and member in ("", "data.json"):
+        return AFILM, member, raw
+    if isinstance(frames, list) and len(names) <= 1 and all(isinstance(f, dict) for f in frames):
+        return EXIF_NOTES, member, raw
+    raise FilmstampError(
+        f"{export_path.name} is not a roll export filmstamp can read. An afilm export has a data.json, "
+        "an Exif Notes export has one .json with a list of frames."
+    )
+
+
+def is_exif_notes(roll: dict) -> bool:
+    return roll.get("sourceFormat") == EXIF_NOTES
+
+
+def _text(entry: dict, key: str) -> str:
+    return str(entry.get(key) or "").strip()
+
+
+def _gear(entry: dict | None) -> dict[str, str]:
+    entry = entry or {}
+    return {"make": _text(entry, "make"), "model": _text(entry, "model"), "serial": _text(entry, "serialNumber")}
+
+
+def adapt_exif_notes(raw: dict) -> dict:
+    """An Exif Notes roll in the shape of an afilm data.json. The gear stays make, model and
+    serial number (cameraGear, lensGear) until the profile is at hand. Artist, copyright and
+    focal length are left out: the profile is their source."""
+    numbers = Counter(_require(f, "count", "on a frame") for f in raw["frames"])
+    wrong = [n for n in numbers if not isinstance(n, int)]
+    if wrong:
+        raise FilmstampError(f"Malformed export: frame number {wrong[0]!r} is not a whole number.")
+    twice = sorted(n for n, times in numbers.items() if times > 1)
+    if twice:
+        raise FilmstampError(
+            " ".join(f"Frame {n} is in the export twice." for n in twice)
+            + " Give every frame its own number in Exif Notes and export the roll again."
+        )
+    film, camera = raw.get("filmStock") or {}, raw.get("camera") or {}
+    fixed_lens = bool(camera.get("lens"))
+    frames: dict[str, dict] = {}
+    for f in sorted(raw["frames"], key=lambda f: f["count"]):
+        lens = _gear(None if fixed_lens else f.get("lens"))
+        aperture = _text(f, "aperture")
+        frame = {
+            "lensName": lens["model"] or lens["make"],
+            "lensGear": lens,
+            "aperture": f"f/{aperture}" if aperture else NOT_RECORDED,
+            "shutterSpeed": _text(f, "shutter") or NOT_RECORDED,
+            "note": f.get("note") or "",
+            "location": f.get("location"),
+            "timeZoneId": _text(f, "timeZoneId"),
+            "filters": [
+                {"model": _text(item, "model"), "type": _text(item, "type") or "Filter",
+                 "full_name": f"{_text(item, 'make')} {_text(item, 'model')}".strip()}
+                for item in f.get("filters") or []
+            ],
+        }
+        if "date" in f:
+            frame["date"] = f["date"]
+        frames[str(f["count"])] = frame
+    gear = _gear(camera)
+    return {
+        "sourceFormat": EXIF_NOTES,
+        "name": raw.get("name") or "",
+        "iso": raw.get("iso") or film.get("iso") or 0,
+        "pullPush": _text(raw, "pushPull") or "0",
+        "cameraName": gear["model"] or gear["make"],
+        "cameraGear": gear,
+        "filmStockName": f"{_text(film, 'make')} {_text(film, 'model')}".strip(),
+        "frames": frames,
+    }
+
+
+def match_gear(kind: str, gear: dict[str, str], entries: dict, serial_field: str) -> str:
+    """The profile key for a camera or lens given as make, model and serial number: by key
+    first, then by model. The make is not compared, and the serial number only decides
+    between entries of the same model. Without a match, the name to report."""
+    name = gear["model"] or gear["make"]
+    if not name:
+        return ""
+    for spelling in (f"{gear['make']} {gear['model']}", name):
+        for key in entries:
+            if normalize_gear(key) == normalize_gear(spelling):
+                return key
+    same = [k for k, v in entries.items()
+            if "alias_of" not in v and normalize_gear(v.get("model", "")) == normalize_gear(name)]
+    if len(same) > 1:
+        exact = [k for k in same if gear["serial"] and str(entries[k].get(serial_field, "")).strip() == gear["serial"]]
+        if len(exact) != 1:
+            raise FilmstampError(
+                f"The {kind} {name!r} (serial {gear['serial'] or 'not recorded'}) fits several entries in the "
+                f"profile: {', '.join(same)}. Give the right one the serial number the log has."
+            )
+        same = exact
+    return same[0] if same else name
+
+
+def roll_camera(roll: dict, profile: dict) -> tuple[str, dict]:
+    if not is_exif_notes(roll):
+        return resolve_camera(_require(roll, "cameraName", "on the roll"), profile)
+    name = match_gear("camera", roll["cameraGear"], profile.get("cameras", {}), "body_serial")
+    if not name:
+        raise FilmstampError(
+            "The export names no camera. Set the roll's camera in Exif Notes and export it again."
+        )
+    return resolve_camera(name, profile)
+
+
+def roll_film_stock(roll: dict, profile: dict) -> tuple[dict | None, list[str]]:
+    """(film stock, warnings): from the roll name, else from the recorded film stock."""
+    roll_name = _require(roll, "name", "on the roll")
+    field_text = roll.get("filmStockName", "")
+    named, _ = resolve_film_stock(roll_name, profile)
+    recorded = resolve_film_stock(field_text, profile)[0] if field_text else None
+    if named and field_text and (recorded or {}).get("name") != named["name"]:
+        return named, [
+            f"The roll name {roll_name!r} means {named['name']!r}, but the recorded film stock is "
+            f"{field_text!r}. The roll name is used."
+        ]
+    if named or recorded:
+        return named or recorded, []
+    source = f"roll name {roll_name!r}" + (f" or film stock {field_text!r}" if field_text else "")
+    return None, [f"Film stock not resolved from {source}; keyword omitted."]
+
+
 def load_export(export_path: Path) -> tuple[dict, Path | None, tempfile.TemporaryDirectory | None]:
-    if export_path.suffix.lower() == ".zip":
-        tmpdir = tempfile.TemporaryDirectory(prefix="filmstamp-")
-        with zipfile.ZipFile(export_path) as zf:
-            zf.extractall(tmpdir.name)
-        roll = json.loads((Path(tmpdir.name) / "data.json").read_text(encoding="utf-8"))
+    """(roll, folder with the pictures as <frame>.jpg, temp folder to clean up)."""
+    export_format, _, raw = read_export(export_path)
+    zipped = export_path.suffix.lower() == ".zip"
+    if export_format == AFILM and not zipped:
+        return raw, export_path.parent, None
+    roll = raw if export_format == AFILM else adapt_exif_notes(raw)
+    tmpdir = tempfile.TemporaryDirectory(prefix="filmstamp-")
+    if not zipped:
         return roll, Path(tmpdir.name), tmpdir
-    roll = json.loads(export_path.read_text(encoding="utf-8"))
-    return roll, export_path.parent, None
+    with zipfile.ZipFile(export_path) as zf:
+        if export_format == AFILM:
+            zf.extractall(tmpdir.name)
+        else:
+            entries = set(zf.namelist())
+            for f in raw["frames"]:
+                if f.get("pictureFilename") in entries:
+                    (Path(tmpdir.name) / f"{f['count']}.jpg").write_bytes(zf.read(f["pictureFilename"]))
+    return roll, Path(tmpdir.name), tmpdir
 
 
 # ---------------------------------------------------------------------------
@@ -2396,11 +2634,13 @@ def run_sheet(args: argparse.Namespace) -> int:
                     f"but this folder is R{folder_roll}. Refusing to mix rolls."
                 )
             if camera is None:
-                _, camera = resolve_camera(_require(roll, "cameraName", "on the roll"), profile)
+                _, camera = roll_camera(roll, profile)
                 filled.append("camera")
             if stock is None:
-                found, _ = resolve_film_stock(roll_name, profile)
+                found, stock_warnings = roll_film_stock(roll, profile)
                 if found:
+                    for warning in stock_warnings:
+                        print(f"NOTE: {warning}")
                     stock = found["name"]
                     filled.append("film stock")
             if year is None:
@@ -2728,8 +2968,7 @@ def run(args: argparse.Namespace) -> int:
 
     roll, snaps_dir, tmpdir = load_export(args.export)
     try:
-        camera_name = _require(roll, "cameraName", "on the roll")
-        _, camera = resolve_camera(camera_name, profile)
+        _, camera = roll_camera(roll, profile)
 
         frame_numbers = [int(k) for k in roll.get("frames", {})]
         extensions = tuple(
@@ -2745,7 +2984,7 @@ def run(args: argparse.Namespace) -> int:
             return 1
 
         roll_name = _require(roll, "name", "on the roll")
-        stock, stock_warned = resolve_film_stock(roll_name, profile)
+        stock, stock_warnings = roll_film_stock(roll, profile)
         roll_number = parse_roll_number(roll_name)
 
         roll_defaults = profile.get("roll_defaults", {})
@@ -2765,8 +3004,7 @@ def run(args: argparse.Namespace) -> int:
         materialize(folder_images(args.scan_folder) + [p for ps in mapping.values() for p in ps])
         warnings = mapping_warnings + warnings
 
-        if stock_warned:
-            warnings.append(f"Film stock not resolved from roll name {roll_name!r}; keyword omitted.")
+        warnings.extend(stock_warnings)
         if roll_number is None:
             warnings.append(f"Roll number not found in name {roll_name!r} (expected 'R<digits> ...').")
 
@@ -3064,8 +3302,8 @@ def run_audit(argv: list[str]) -> int:
                 f"{export_path.name} is the export for {roll_name!r}, but this folder is R{folder_roll}. "
                 "Refusing to compare different rolls."
             )
-        _, camera = resolve_camera(_require(roll, "cameraName", "on the roll"), profile)
-        stock, _ = resolve_film_stock(roll_name, profile)
+        _, camera = roll_camera(roll, profile)
+        stock, stock_warnings = roll_film_stock(roll, profile)
         keywords = build_keywords(profile, camera, stock, profile.get("roll_defaults", {}).get("filter", ""))
         identity = profile.get("identity", {})
 
@@ -3134,6 +3372,8 @@ def run_audit(argv: list[str]) -> int:
         print(f"{len(no_files)} afilm frame(s) have no file in this folder: {no_files}")
     for p, file_roll in wrong_roll:
         print(f"WARNING: {p.name} carries roll R{file_roll}, but this folder is R{folder_roll}; ignored.", file=sys.stderr)
+    for warning in stock_warnings if stock else []:
+        print(f"NOTE: {warning}")
     print(f"{titles} of {len(all_files)} file(s) already carry an XMP Title.")
     if details:
         print("\nDetails (differs = reported only, never changed):")
@@ -3442,8 +3682,8 @@ def run_fill(argv: list[str]) -> int:
                     f"{export_path.name} is the export for {roll_name!r}, but this folder is R{folder_roll}. "
                     "Refusing to compare different rolls."
                 )
-            _, camera = resolve_camera(_require(roll, "cameraName", "on the roll"), profile)
-            stock, _ = resolve_film_stock(roll_name, profile)
+            _, camera = roll_camera(roll, profile)
+            stock, stock_warnings = roll_film_stock(roll, profile)
         except BaseException:
             if tmpdir is not None:
                 tmpdir.cleanup()
@@ -3469,7 +3709,8 @@ def run_fill(argv: list[str]) -> int:
             logged = {n: p for n, p in by_frame.items() if n in frame_numbers}
             records, build_warnings, _ = build_frame_records(roll, profile, camera, logged, None, None, fill=True)
             lookup_notices = lookup_where(records, profile)
-            lookup_notices += [w for w in build_warnings if "not in [filters]" in w]
+            lookup_notices += [w for w in build_warnings if "not in [filters]" in w or "was on the lens" in w]
+            lookup_notices += stock_warnings if stock else []
             # A file the log has no frame for still belongs to this roll: it gets what holds
             # for every frame, and a lens only when the camera cannot take another one.
             unlogged = {n: p for n, p in by_frame.items() if n not in frame_numbers}

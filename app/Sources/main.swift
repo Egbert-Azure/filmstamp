@@ -214,6 +214,9 @@ struct BadValuesForm: View {
                         .textFieldStyle(.roundedBorder).frame(width: 90)
                 }
             }
+            if values.contains(where: { $0.kind == "shutter" }) {
+                Text("Write seconds with a quote: 4\" or 0.5\".").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 Button("Save and check again", action: save)
                     .disabled(values.contains { $0.fix.trimmingCharacters(in: .whitespaces).isEmpty })
