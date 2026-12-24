@@ -974,15 +974,19 @@ def require_readable(downloads_dir: Path) -> None:
         ) from exc
 
 
+def export_candidates(shorthand: str, downloads_dir: Path) -> list[Path]:
+    """Every zip named for the roll: "R49.zip", "R49 Kodak Gold.zip", "R49_retry.zip"."""
+    # The separator class matters: "R4[ _.]*" must not match "R49 ...".
+    return sorted({*downloads_dir.glob(f"{shorthand}.zip"), *downloads_dir.glob(f"{shorthand}[ _.]*.zip")})
+
+
 def resolve_export_shorthand(shorthand: str, downloads_dir: Path) -> Path:
     require_readable(downloads_dir)
-    # The separator class matters: "R4[ _.]*" must not match "R49 ...".
-    pattern = f"{shorthand}[ _.]*.zip"
-    candidates = sorted(downloads_dir.glob(pattern))
+    candidates = export_candidates(shorthand, downloads_dir)
     if len(candidates) != 1:
         raise FilmstampError(
-            f"Roll shorthand {shorthand!r}: expected exactly one export zip matching "
-            f"{pattern!r} in {downloads_dir}, found {len(candidates)}: "
+            f"Roll shorthand {shorthand!r}: expected exactly one export zip named "
+            f"'{shorthand}.zip' or '{shorthand} <text>.zip' in {downloads_dir}, found {len(candidates)}: "
             f"{[p.name for p in candidates]}"
         )
     return candidates[0]
@@ -2272,16 +2276,14 @@ def render_contact_sheet(
 
 def find_roll_export(folder: Path, folder_roll: str, profile: dict) -> Path | None:
     """The afilm export for a roll that was never stamped: the archived copy beside the
-    scans first (§4.3), then the landing zone. None when there is not exactly one."""
+    scans first (§4.3), then the landing zone. None when there is none; several in the
+    landing zone stop with their names."""
     archived = sorted(folder.glob(f"R{folder_roll}.afilm*.zip"))
     if archived:
         return archived[-1]
     downloads = profile.get("downloads_dir")
-    if downloads:
-        try:
-            return resolve_export_shorthand(f"R{folder_roll}", Path(downloads).expanduser())
-        except FilmstampError:
-            return None
+    if downloads and export_candidates(f"R{folder_roll}", Path(downloads).expanduser()):
+        return resolve_export_shorthand(f"R{folder_roll}", Path(downloads).expanduser())
     return None
 
 
@@ -2293,7 +2295,7 @@ def has_roll_export(folder: Path | None, folder_roll: str, profile: dict) -> boo
     if not downloads:
         return False
     require_readable(Path(downloads).expanduser())
-    return any(Path(downloads).expanduser().glob(f"R{folder_roll}[ _.]*.zip"))
+    return bool(export_candidates(f"R{folder_roll}", Path(downloads).expanduser()))
 
 
 def read_export_roll(export_path: Path) -> dict:

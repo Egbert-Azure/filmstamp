@@ -893,6 +893,26 @@ def test_roll_shorthand_r4_does_not_match_r49(tmp_path):
     assert "found 0" in str(excinfo.value)
 
 
+def test_roll_shorthand_finds_a_zip_named_only_for_the_roll(tmp_path):
+    downloads_dir = _fake_downloads_dir(tmp_path)
+    downloads_dir.mkdir(parents=True)
+    zip_path = downloads_dir / "R49.zip"
+    _write_roll_zip(zip_path, _simple_roll_dict())
+    profile = fs.load_profile(_profile_for(tmp_path))
+
+    assert fs.resolve_export_shorthand("R49", downloads_dir) == zip_path
+    assert fs.has_roll_export(None, "49", profile)
+    assert fs.find_roll_export(tmp_path, "49", profile) == zip_path
+    assert not fs.has_roll_export(None, "4", profile)
+    assert fs.find_roll_export(tmp_path, "4", profile) is None
+
+    _write_roll_zip(downloads_dir / "R49 2.zip", _simple_roll_dict())
+    for lookup in (lambda: fs.resolve_export_shorthand("R49", downloads_dir),
+                   lambda: fs.find_roll_export(tmp_path, "49", profile)):
+        with pytest.raises(fs.FilmstampError, match=r"R49 2\.zip.*R49\.zip"):
+            lookup()
+
+
 def test_roll_shorthand_ambiguous_export_exits_with_candidates(tmp_path, capsys):
     downloads_dir = _fake_downloads_dir(tmp_path)
     downloads_dir.mkdir(parents=True)
