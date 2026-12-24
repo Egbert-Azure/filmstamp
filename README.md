@@ -1,6 +1,6 @@
 # filmstamp
 
-You log your film shots with afilm on your phone: aperture, shutter speed, time, place, lens. Your scans know none of it. filmstamp puts it into the scan files, so Lightroom sees it on import. It also makes a contact sheet for your binder.
+You log your film shots on your phone with afilm or [Exif Notes](https://github.com/tommi1hirvonen/ExifNotes): aperture, shutter speed, time, place, lens. Your scans know none of it. filmstamp puts it into the scan files, so Lightroom sees it on import. It also makes a contact sheet for your binder.
 
 It runs on a Mac, as an app or in the Terminal.
 
@@ -26,13 +26,21 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 ## First start
 
-The app asks for your scans folder, the folder where afilm exports arrive, and your name. That is all.
+The app asks for your scans folder, the folder where the exports arrive, and your name. That is all.
 
 ![First start](docs/screenshot-setup.png)
 
 When a roll names a camera or lens it has not seen, it asks and remembers. Everything can be changed later under Settings.
 
 ![Settings](docs/screenshot-settings.png)
+
+## Your film log
+
+Both apps are read. filmstamp tells from the file which one it came from. Under Settings, **Film log: afilm / Exif Notes** sets the app's wording. If a roll has an export from each app, it also decides which one is used.
+
+Give the roll a name that starts with its number, like `R64 Kodak Gold`. The film comes from that name. If the name has none, Exif Notes' film stock field is used. If the two disagree, the name wins and you get a warning.
+
+For `R64`, filmstamp looks for `R64.zip` or `R64 Kodak Gold.zip`. Two exports from the same app for one roll stop the run, and both are listed.
 
 ## How you use it
 
@@ -73,7 +81,9 @@ No log for a roll? Pick camera and film yourself. Date, exposure and place stay 
 - filmstamp only writes inside your scans folder.
 - Back up your scans first, and pause cloud sync while writing.
 - A typo in the log, such as `1/12t`, stops the run. The app asks for the right value and keeps the original export.
-- A filter named in a frame's note becomes a keyword for that frame.
+- Bulb, or a missing shutter speed or aperture, is asked for in the same way.
+- A shutter speed of `4"` means four seconds.
+- A filter named in a frame's note becomes a keyword for that frame. So does a filter recorded in Exif Notes, if it is in your filter list.
 - If a tab says it cannot read Downloads, allow it under System Settings → Privacy & Security → Files & Folders.
 
 ## Terminal
@@ -111,9 +121,15 @@ git config core.hooksPath .githooks
 
 The second line turns on a check that refuses to push your private words. List them in `~/.config/filmstamp/private-words.txt`. The design notes are in [docs/filmstamp-architecture.md](docs/filmstamp-architecture.md).
 
-## What might come next
+## Getting a zip out of Exif Notes
 
-filmstamp reads afilm exports, and afilm has had no update since 2023. [Exif Notes](https://github.com/tommi1hirvonen/ExifNotes), an open-source field log, is the candidate to support next. It cannot yet export a single roll with its reference photos ([#79](https://github.com/tommi1hirvonen/ExifNotes/issues/79)).
+The reference photos come along only in a zip of the whole roll. As far as this project knows, no released Exif Notes makes one yet ([#79](https://github.com/tommi1hirvonen/ExifNotes/issues/79)). The [roll-zip-export branch of a fork](https://github.com/Egbert-Azure/ExifNotes/tree/roll-zip-export) adds the export **JSON + photos (zip)**.
+
+A plain Exif Notes JSON export, without photos, works in the Terminal:
+
+```bash
+filmstamp "R64 Kodak Gold.json" "Photos/Pentacon/R64-1234"
+```
 
 ## License
 

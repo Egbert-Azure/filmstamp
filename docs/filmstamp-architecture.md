@@ -5,7 +5,7 @@
 **Date:** September 2026
 **Audience:** implementing developer (or coding agent)
 
-A pre-import metadata stamper. Reads an afilm roll export, writes per-frame EXIF/XMP
+A pre-import metadata stamper. Reads a roll export from afilm or Exif Notes, writes per-frame EXIF/XMP
 onto scanned TIFFs on disk, before those files are imported into Lightroom Classic.
 
 ---
@@ -18,7 +18,7 @@ synced. What never reaches the catalog is the data that varies **frame to frame*
 capture time, aperture, shutter speed, GPS position, field notes, and lens when more
 than one lens was used on a roll.
 
-That data already exists, in the afilm Android app. It just never crosses to the Mac.
+That data already exists, in the film log app on the phone (afilm or Exif Notes). It just never crosses to the Mac.
 
 **This tool is not automating something already being done manually. It is delivering
 something currently being lost.** That reframing sets the priority order:
@@ -36,7 +36,7 @@ something currently being lost.** That reframing sets the priority order:
 
 | # | Decision | Rationale |
 |---|---|---|
-| D1 | **afilm is the system of record.** | afilm has a data model (rolls, frames, cameras, lenses) and a JSON export. The alternative considered - Analog Photography Assistant - has a free-text note buffer and a share sheet, and a parser against hand-typed prose breaks the first time a note is typed differently in the field. |
+| D1 | **The film log app is the system of record.** afilm or Exif Notes (§4.4). | afilm has a data model (rolls, frames, cameras, lenses) and a JSON export. The alternative considered - Analog Photography Assistant - has a free-text note buffer and a share sheet, and a parser against hand-typed prose breaks the first time a note is typed differently in the field. |
 | D2 | **Metering is out of scope.** | Metering is done in separate Android software and produces nothing that enters this pipeline. The tool neither knows nor cares which app is used. |
 | D3 | **Stamp files on disk, before Lightroom import.** | NLP's custom fields live in the Lightroom catalog as plug-in metadata and cannot be written from outside. Writing to the catalog SQLite directly is unsupported. Lightroom reads EXIF/XMP from a file at import time. |
 | D4 | **Python 3 + ExifTool, CLI only.** | ExifTool is the wheel. No Lightroom plug-in (Lua), no app bundle, no notarization, no catalog access. ~400–600 lines, one file. |
@@ -56,7 +56,7 @@ Epson V800 - linear scan, all auto-corrections off
         └── Colour → linear TIFF ───────────────────────┤
                                                         ▼
                                    ┌────────────────────────────────┐
-    afilm roll export (zip) ──────►│          filmstamp             │
+    roll export (zip)       ──────►│          filmstamp             │
     roll-profile.toml       ──────►│  dry-run → R##.html → write    │
                                    └────────────────────────────────┘
                                                         │
@@ -151,30 +151,67 @@ These must come from `roll-profile.toml`, from a note convention, or be omitted:
 
 ### 4.3 Export archive - the phone is not a backup
 
-afilm is the system of record (D1), and the only copy of a roll's per-frame data is on one
-Android phone, in an app that has had no update since 2023. A lost, damaged or replaced
+The film log is the system of record (D1), and the only copy of a roll's per-frame data is on
+one Android phone. A lost, damaged or replaced
 phone takes every roll with it. The export zip is small and complete - `data.json` plus the
 reference snaps - so keeping it costs almost nothing.
 
 - **Where:** beside the roll's scans, in `<safety_root>/<Camera>/R##-LabNr/`, named
-  `R##.afilm.zip`. That tree is already synced to the NAS and backed up offsite, so the
+  `R##.afilm.zip` or `R##.exifnotes.zip`, after the format of the export. That tree is already synced to the NAS and backed up offsite, so the
   archive inherits the existing backup chain; nothing new to maintain. It sits next to
   `R##.html`, the record of what was stamped from it.
 - **When:** after a verified `--write` (§11 rule 12), as an explicit step, not a side effect
   of a dry run. The copy is verified by comparing hashes, and an existing archive is never
-  overwritten - a differing re-export is kept alongside as `R##.afilm.<timestamp>.zip`.
+  overwritten - a differing re-export is kept alongside as `R##.<format>.<timestamp>.zip`.
   This is a new write behaviour: it adds a zip to the roll folder, the first file the tool
   creates there other than `R##.html`, and rule 6 (never touch the contact sheet) is
   unaffected.
 - **Behaviour as built:** runs only when `--write` finished with every file verified and the
-  export is a `.zip` (a bare `data.json` has no snaps and is not archived). The copy goes
+  export is a `.zip` (a bare `.json` has no snaps and is not archived). The copy goes
   through a temp file and a SHA-256 comparison before it is renamed into place. An archive
-  with identical content, under any `R##.afilm*.zip` name, is recognised and not duplicated.
+  with identical content, under any `R##.<format>*.zip` name, is recognised and not duplicated.
 - **Backlog: not worked.** The older rolls already on the phone are deliberately left out;
   the archive applies to rolls stamped from now on. `~/Downloads` is a landing zone, not an
   archive - it currently holds only R45–R61, and R50 has already gone.
 - **Why not just keep them in Downloads:** it is not backed up, and it is the first folder
   to be cleaned out.
+
+### 4.4 Exif Notes export
+
+**Detection is by content, not by file name.** A `data.json` with a `frames` object is afilm.
+A single top-level `.json` with a `frames` list is Exif Notes. Anything else stops the run.
+Either format is read whatever the `film_log` setting says.
+
+The zip holds `<roll name>.json` and pictures under their own names. Each frame's
+`pictureFilename` is matched to its `count` in a temporary folder, as `<count>.jpg`. The roll is
+then converted to the shape of an afilm `data.json`, so stamping, audit, fill, contact sheet and
+review share one path. Sections 4.1, 4.2 and 5 describe afilm only.
+
+| Exif Notes | Used as |
+|---|---|
+| `frames[].count` | frame number; one used twice stops the run |
+| `camera`, `frames[].lens` (make, model, serial) | profile key first, then model; make is not compared; the serial number only decides between entries of one model. A camera with a built-in lens has no frame lens |
+| `name`, `filmStock` | film stock from the roll name, else from the recorded stock; if they differ, the name wins with a warning |
+| `iso`, else `filmStock.iso` | box speed; neither stops the run |
+| `pushPull` | stops, fractions allowed (`+1 1/3`), calculated exactly |
+| `aperture` | number without `f/` |
+| `shutter` | `1/125`, or seconds as `4"` |
+| `timeZoneId` | see §5.4 |
+| `filters` | a filter found in `[filters]` settles the frame's filter; an unknown one, or an accessory, only gives a warning |
+| `artist`, `copyright`, focal length | ignored; the profile is their source |
+
+A missing aperture or shutter speed, and bulb, are unreadable values: they are asked for and
+written into the export with `filmstamp correct`, in Exif Notes' own notation. The first original
+is kept as `<name>.orig`.
+
+**Which export.** A roll number finds `R##.zip` and `R##[ _.]*.zip` in `downloads_dir`. With
+exports of both apps for one roll, `film_log` (`afilm`, the default, or `exifnotes`) decides.
+Several exports of the chosen format stop the run and are listed. Stamp and `correct` read
+`downloads_dir`. Audit and fill fall back to the copy kept beside the scans (§4.3) when Downloads
+has none. The contact sheet looks at the kept copy first. With a kept copy of each format,
+`film_log` decides.
+
+A bare `.json` is read when given by path. It has no pictures and is not archived.
 
 ---
 
@@ -323,12 +360,14 @@ hours wrong**.
 **Resolution strategy, in order:**
 
 1. `--tz` on the command line wins outright.
-2. Otherwise, derive the zone **per calendar day** from the first frame of that day that
+2. Otherwise, a zone recorded with the frames (Exif Notes `timeZoneId`) is used. If one day has
+   several, each frame keeps its own, with a warning.
+3. Otherwise, derive the zone **per calendar day** from the first frame of that day that
    has GPS, using `timezonefinder` (offline, no network).
-3. Otherwise fall back to `timezone` in the profile.
-4. Compute the UTC offset with `zoneinfo` against each frame's own date so DST is correct,
+4. Otherwise fall back to `timezone` in the profile.
+5. Compute the UTC offset with `zoneinfo` against each frame's own date so DST is correct,
    and write `EXIF:OffsetTimeOriginal`.
-5. **Warn** whenever the derived zone differs from the profile default, naming the roll,
+6. **Warn** whenever the derived zone differs from the profile default, naming the roll,
    the day and the zone. Never switch silently.
 
 Per-day rather than per-frame resolution keeps road trips correct without thrashing on
@@ -451,10 +490,11 @@ from Section 8 of the Lightroom Workflow Cookbook, corrected where the cookbook 
 
 ```toml
 schema_version = 1
+film_log = "afilm"                       # or "exifnotes": §4.4
 
 [paths]
 safety_root   = "~/Library/CloudStorage/SynologyDrive-Photos"
-downloads_dir = "~/Downloads"            # where afilm exports land via NearDrop
+downloads_dir = "~/Downloads"            # where the roll exports land
 
 [time]
 timezone                = "America/Los_Angeles"  # fallback only
@@ -592,8 +632,8 @@ retired = ["Ilford FP4 Plus 125"]        # names filmstamp used to write; remove
 
 | Field | Rule | On failure |
 |---|---|---|
-| `aperture` | strip leading `f/`, parse float | hard stop, report the literal string |
-| `shutterSpeed` | accept `1/250` (fraction) or a decimal seconds value (`2.5`); pass through to ExifTool, which handles rationals. A bare integer is rejected - it is ambiguous between `250` seconds and a truncated `1/250`. See **O6**: the error must say *"bare integer, may be a seconds value - confirm the afilm format and extend this rule"*, not just reject | hard stop |
+| `aperture` | strip leading `f/` (added for Exif Notes, §4.4), parse float | hard stop, report the literal string |
+| `shutterSpeed` | accept `1/250` (fraction), a decimal seconds value (`2.5`) or seconds with a quote (`4"`, `0.5"`); pass through to ExifTool, which handles rationals. A bare integer is rejected - it is ambiguous between `250` seconds and a truncated `1/250`. The error says how to write either | hard stop |
 | `date` | `datetime.fromisoformat`, attach the zone resolved by §5.4, format `%Y:%m:%d %H:%M:%S`; offset computed per frame date so DST is correct | hard stop |
 | **gear name normalisation** | `strip()` → collapse internal whitespace → `casefold()` **before** any `[cameras]` / `[lenses]` lookup. Required by H3. | - |
 | GPS ref | `N` if lat ≥ 0 else `S`; `E` if lon ≥ 0 else `W` | - |
@@ -606,11 +646,12 @@ retired = ["Ilford FP4 Plus 125"]        # names filmstamp used to write; remove
 ## 9. CLI
 
 ```
-filmstamp <R## | roll.zip | data.json> [scan-folder] [options]
+filmstamp <R## | roll.zip | roll.json> [scan-folder] [options]
 
-  R## shorthand      resolves both arguments: globs `<downloads_dir>/R##[ _.]*.zip`
+  R## shorthand      resolves both arguments: globs `<downloads_dir>/R##.zip` and `R##[ _.]*.zip`
                      and `<safety_root>/*/R##-*`. Zero or multiple matches on either
-                     side is an error listing every candidate - never a guess.
+                     side is an error listing every candidate - never a guess
+                     (exports of both apps: §4.4).
                      An explicit path always wins over resolution.
 
   --profile PATH     roll-profile.toml          (default: ./roll-profile.toml)
@@ -822,7 +863,7 @@ Then, on one pilot roll only:
 | O3 | Is the `<frame>.jpg` naming in the zip always the frame key? | Mapping aid correctness. | **Yes, confirmed across all four rolls** |
 | O4 | Does afilm's roll `name` convention hold across the archive? | Film-stock resolution depends on it. Fallback is `--film-stock` on the CLI. | Yes: 4/4 rolls follow `R## <stock>` |
 | O5 | Accept `timezonefinder` as a dependency? | ~50 MB of boundary data, but offline and exact. Alternative is `--tz` per run, which puts the burden on the operator and will eventually be forgotten. **Recommendation: take the dependency**, with `--tz` as the override. | **Resolved - taken** |
-| O6 | **What does afilm emit for a 1 s / 2 s / 30 s exposure?** | All corpus frames are 1/125 or 1/250, so the long-exposure string format is unknown. A bare `"1"` is currently rejected, which will hard-stop on the first long exposure. **Resolve by logging three throwaway frames in afilm at 1 s, 2 s and the slowest setting, then exporting.** Five minutes; removes a guess. | **Closed - not applicable (Oct 2026).** No long exposures are shot; the slowest shutter in 202 logged frames is 1/25. Nothing to test. The parser still refuses a bare integer rather than guess, which costs nothing. If long exposures ever start, log a 1 s and a 2 s frame and look at what afilm exports. |
+| O6 | **What does afilm emit for a 1 s / 2 s / 30 s exposure?** | All corpus frames are 1/125 or 1/250, so the long-exposure string format is unknown. A bare `"1"` is currently rejected, which will hard-stop on the first long exposure. **Resolve by logging three throwaway frames in afilm at 1 s, 2 s and the slowest setting, then exporting.** Five minutes; removes a guess. | **Closed - not applicable (Oct 2026).** No long exposures are shot; the slowest shutter in 202 logged frames is 1/25. Nothing to test. The parser still refuses a bare integer rather than guess; seconds are typed as `4"`. |
 | O7 | Exact afilm `cameraName` string for the Ikonta | Camera profile key. | **Resolved - `"Zeiss Ikon Ikonta"`**, verified on R8 and R34, no trailing space |
 | O8 | Do the Biometar 80 and 120 have **distinct** entries in afilm's lens list? | Two entries exist, but afilm exports only the *make* field, so both read `"Carl Zeiss"`. | **Resolved** - unique names typed into the make field; rename applies retroactively on re-export. See §5.5. |
 | O9 | Biometar 120 lens serial number | Completes the profile. Tag omitted until known. | **Resolved (Oct 2026): `300002`**, now in `roll-profile.toml`. Rolls stamped before this carry no serial on their Biometar 120 frames. |
