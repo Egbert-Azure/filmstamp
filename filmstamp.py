@@ -1365,8 +1365,7 @@ def generate_scan_thumbnail(scan_path: Path, out_dir: Path, max_dim: int = 240) 
 
 
 IN_LIGHTROOM_MESSAGE = (
-    "This roll is in Lightroom. Make corrections there. The back catalogue is handled "
-    "only by the planned audit/--fill sequence."
+    "This roll is in Lightroom. Make corrections there, or use Fill to add what is missing."
 )
 
 
