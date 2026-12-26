@@ -184,3 +184,14 @@ def test_finals_write_fails_when_a_value_reads_back_wrong(filled, capsys, monkey
     assert run("--write") == 1
     err = capsys.readouterr().err
     assert "VERIFICATION FAILED" in err and tag in err
+
+
+def test_finals_replace_every_copy_of_a_serial_one_digit_off(filled, capsys):
+    folder, run = filled
+    final = folder / "Harbor R64 001-positive-final.tif"
+    copies = ["EXIF:SerialNumber", "XMP-aux:SerialNumber", "XMP-exifEX:SerialNumber"]
+    _tif(final, *[f"-{tag}=100002" for tag in copies])  # the profile has 100001
+    assert run("--write") == 0, capsys.readouterr().err
+    got = _tags(final, *[f"-{tag}" for tag in copies])
+    got.pop("SourceFile")
+    assert len(got) == 3 and set(map(str, got.values())) == {"100001"}

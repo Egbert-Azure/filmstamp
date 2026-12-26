@@ -3713,14 +3713,15 @@ _CREATED_WITH_BLOCK = {
 
 
 def _read_grouped(paths: list[Path], numeric: bool) -> dict[str, dict[str, object]]:
-    """{file name: {"Group:Tag": value}}, with the EXIF directories named "EXIF"."""
+    """{file name: {"Group:Tag": value}}, with the EXIF directories named "EXIF". Decimal
+    numbers stay text: a serial such as "12E5" or "1.50" must not be rewritten."""
     proc = subprocess.run(
         ["exiftool", "-charset", "iptc=UTF8", "-json", "-G1", "-a", *(["-n"] if numeric else []),
          "--System:all", "--File:all", "--Composite:all", "--ExifTool:all", *[str(p) for p in paths]],
         capture_output=True, text=True, check=True,
     )
     result = {}
-    for record in json.loads(proc.stdout):
+    for record in json.loads(proc.stdout, parse_float=str):
         tags = {}
         for key, value in record.items():
             if key == "SourceFile":
@@ -3741,6 +3742,8 @@ def _same_value(tag: str, old: object, new: str) -> bool:
 
     if old is None:
         return False
+    if tag.endswith("SerialNumber"):
+        return str(old).strip() == new.strip()
     a, b = number(old), number(new)
     if a is not None and b is not None:
         if "GPS" in tag:  # degrees: a relative tolerance would hide a hundred metres
@@ -3784,7 +3787,7 @@ def replacement_tags(record: FrameRecord, camera: dict, present: dict) -> dict[s
         "EXIF:OffsetTimeDigitized": offset, "EXIF:SubSecTimeDigitized": subsec,
         "XMP-tiff:Make": tags.get("EXIF:Make", ""), "XMP-tiff:Model": tags.get("EXIF:Model", ""),
         "XMP-aux:SerialNumber": tags.get("EXIF:SerialNumber", ""),
-        "XMP-exifEX:BodySerialNumber": tags.get("EXIF:SerialNumber", ""),
+        "XMP-exifEX:SerialNumber": tags.get("EXIF:SerialNumber", ""),
         "XMP-exifEX:LensMake": tags.get("EXIF:LensMake", ""),
         "XMP-exifEX:LensModel": tags.get("EXIF:LensModel", ""),
         "XMP-exifEX:LensSerialNumber": tags.get("EXIF:LensSerialNumber", ""),
