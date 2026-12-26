@@ -3691,7 +3691,8 @@ def fill_files(
 # ---------------------------------------------------------------------------
 # Fill, final files only — replaces camera data with the Exif Notes values.
 # Titles, captions, labels, ratings, keywords, artist and copyright are never written.
-# A value the log does not have is left as it is in the file.
+# A value the log does not have is left as it is in the file, except details of a lens or
+# position that the log replaces: those are removed.
 # ---------------------------------------------------------------------------
 
 _CAMERA_TAGS = (
@@ -3710,6 +3711,20 @@ _CREATED_WITH_BLOCK = {
     "EXIF:XResolution", "EXIF:YResolution", "EXIF:ResolutionUnit", "EXIF:YCbCrPositioning",
     "IPTC:ApplicationRecordVersion",
 }
+
+_LENS_NAME_TAGS = ("EXIF:LensModel", "XMP-aux:Lens", "XMP-exifEX:LensModel")
+_POSITION_TAGS = ("EXIF:GPSLatitude", "EXIF:GPSLatitudeRef", "EXIF:GPSLongitude", "EXIF:GPSLongitudeRef",
+                  "XMP-exif:GPSLatitude", "XMP-exif:GPSLongitude")
+# True only of the lens or position they were written with.
+_LENS_DETAIL_TAGS = (
+    "EXIF:LensMake", "XMP-exifEX:LensMake", "EXIF:LensInfo", "XMP-aux:LensInfo", "XMP-exifEX:LensInfo",
+    "XMP-aux:LensID", "XMP-aux:LensDistortInfo",
+    "EXIF:LensSerialNumber", "XMP-aux:LensSerialNumber", "XMP-exifEX:LensSerialNumber",
+    "EXIF:FocalLength", "XMP-exif:FocalLength",
+    "EXIF:FocalLengthIn35mmFormat", "XMP-exif:FocalLengthIn35mmFormat",
+    "EXIF:MaxApertureValue", "XMP-exif:MaxApertureValue",
+)
+_POSITION_DETAIL_TAGS = ("EXIF:GPSAltitude", "EXIF:GPSAltitudeRef", "XMP-exif:GPSAltitude", "XMP-exif:GPSAltitudeRef")
 
 
 def _read_grouped(paths: list[Path], numeric: bool) -> dict[str, dict[str, object]]:
@@ -3781,6 +3796,7 @@ def replacement_tags(record: FrameRecord, camera: dict, present: dict) -> dict[s
 
     copies = {
         "XMP-photoshop:DateCreated": full, "XMP-exif:DateTimeOriginal": full,
+        "XMP-exif:DateTimeDigitized": full,
         "XMP-xmp:CreateDate": stamp,
         "IPTC:DateCreated": day, "IPTC:TimeCreated": clock + offset if clock else "",
         "IPTC:DigitalCreationDate": day, "IPTC:DigitalCreationTime": clock + offset if clock else "",
@@ -3799,7 +3815,13 @@ def replacement_tags(record: FrameRecord, camera: dict, present: dict) -> dict[s
         "XMP-exif:ExposureTime": tags.get("EXIF:ExposureTime", ""),
         "XMP-exif:ShutterSpeedValue": tags.get("EXIF:ExposureTime", ""),
         "XMP-exif:FocalLength": tags.get("EXIF:FocalLength", ""),
-        "XMP-exif:ISO": tags.get("EXIF:ISO", ""),
+        **dict.fromkeys(
+            ("XMP-exif:ISO", "XMP-exifEX:PhotographicSensitivity",
+             "EXIF:ISOSpeed", "XMP-exifEX:ISOSpeed",
+             "EXIF:RecommendedExposureIndex", "XMP-exifEX:RecommendedExposureIndex",
+             "EXIF:StandardOutputSensitivity", "XMP-exifEX:StandardOutputSensitivity"),
+            tags.get("EXIF:ISO", ""),
+        ),
         "XMP-exif:GPSLatitude": signed("Latitude", "S"),
         "XMP-exif:GPSLongitude": signed("Longitude", "W"),
     }
@@ -3807,17 +3829,33 @@ def replacement_tags(record: FrameRecord, camera: dict, present: dict) -> dict[s
     return tags
 
 
+def leftover_tags(tags: dict[str, str], present: dict) -> list[str]:
+    """Details in the file of a lens or position that `tags` replaces with another one, and
+    that `tags` has no value for. Empty when the log has no lens and no position."""
+    def replaced(identity: tuple[str, ...]) -> bool:
+        found = [t for t in identity if t in present]
+        return not found or any(t in tags and not _same_value(t, present[t], tags[t]) for t in found)
+
+    details: tuple[str, ...] = ()
+    if "EXIF:LensModel" in tags and replaced(_LENS_NAME_TAGS):
+        details += _LENS_DETAIL_TAGS
+    if "EXIF:GPSLatitude" in tags and replaced(_POSITION_TAGS):
+        details += _POSITION_DETAIL_TAGS
+    return [t for t in details if t in present and t not in tags]
+
+
 def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Path], write: bool) -> int:
     """Shows old and new values per file; with `write`, replaces them and checks that
-    nothing else in the file changed."""
+    nothing else in the file changed. A new value of None removes the tag."""
     before = _read_grouped(all_files, numeric=True)
     shown = _read_grouped(all_files, numeric=False)
-    items: list[tuple[Path, dict[str, str]]] = []
+    items: list[tuple[Path, dict[str, str | None]]] = []
     for r in records:
         for path in sorted(r.scan_paths):
             old = before[path.name]
             tags = replacement_tags(r, camera, old)
             changes = {t: v for t, v in tags.items() if not _same_value(t, old.get(t), v)}
+            changes.update(dict.fromkeys(leftover_tags(tags, old)))
             if changes:
                 items.append((path, changes))
             state = f"{len(changes)} value(s) would change" if changes else "already matches the log"
@@ -3825,7 +3863,7 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
             for tag, value in changes.items():
                 # GPS positions print in decimal degrees on both sides, so they compare by eye.
                 source = old if tag in ("EXIF:GPSLatitude", "EXIF:GPSLongitude") else shown[path.name]
-                print(f"       {tag}: {source.get(tag, '(none)')} → {value}")
+                print(f"       {tag}: {source.get(tag, '(none)')} → {'(removed)' if value is None else value}")
             kept = [label for label, tag in
                     (("lens", "EXIF:LensModel"), ("place", "EXIF:GPSLatitude"),
                      ("aperture", "EXIF:FNumber"), ("shutter", "EXIF:ExposureTime"))
@@ -3844,6 +3882,9 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
         lines = []
         for i, (path, changes) in enumerate(items):
             for j, (tag, value) in enumerate(changes.items()):
+                if value is None:
+                    lines.append(f"-{tag}=")
+                    continue
                 value_path = Path(tmp) / f"value-{i}-{j}.txt"
                 value_path.write_text(value, encoding="utf-8")
                 lines.append(f"-{tag}<={value_path}")
@@ -3860,8 +3901,9 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
         old, new = before[path.name], after[path.name]
         problems = [
             f"{t}: wrote {v}, the file has {new.get(t, 'nothing')}"
-            for t, v in changes.items() if not _same_value(t, new.get(t), v)
+            for t, v in changes.items() if v is not None and not _same_value(t, new.get(t), v)
         ]
+        problems += [f"{t}: not removed" for t, v in changes.items() if v is None and t in new]
         problems += [
             f"{t}: changed though it should not"
             for t in sorted(set(old) | set(new))
@@ -3924,7 +3966,8 @@ def run_fill(argv: list[str]) -> int:
     parser.add_argument("--lens", help="for a roll with no roll export: the lens, if known")
     parser.add_argument("--finals", action="store_true",
                         help="work on the '-final' files only and replace their camera data with the "
-                             "Exif Notes values; scans are not touched")
+                             "Exif Notes values; details of a replaced lens or place are removed; "
+                             "scans are not touched")
     args = parser.parse_args(argv)
     if args.force:
         raise FilmstampError(

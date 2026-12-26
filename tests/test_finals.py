@@ -195,3 +195,86 @@ def test_finals_replace_every_copy_of_a_serial_one_digit_off(filled, capsys):
     got = _tags(final, *[f"-{tag}" for tag in copies])
     got.pop("SourceFile")
     assert len(got) == 3 and set(map(str, got.values())) == {"100001"}
+
+
+OLD_ISO = ["EXIF:RecommendedExposureIndex", "XMP-exif:ISO", "XMP-exifEX:PhotographicSensitivity",
+           "XMP-exifEX:RecommendedExposureIndex"]
+OLD_LENS = {
+    "EXIF:LensInfo": "50 50 1.8 1.8", "XMP-aux:LensInfo": "50 50 1.8 1.8", "XMP-exifEX:LensInfo": "50 50 1.8 1.8",
+    "XMP-aux:LensID": "42", "EXIF:LensSerialNumber": "777", "XMP-aux:LensSerialNumber": "777",
+    "XMP-exifEX:LensSerialNumber": "777", "EXIF:FocalLengthIn35mmFormat": "50",
+    "XMP-exif:FocalLengthIn35mmFormat": "50", "EXIF:MaxApertureValue": "1.8", "XMP-exif:MaxApertureValue": "1.8",
+}
+OLD_PLACE = {"EXIF:GPSAltitude": "300", "EXIF:GPSAltitudeRef": "0", "XMP-exif:GPSAltitude": "300",
+             "XMP-exif:GPSAltitudeRef": "0"}
+MIR = {"id": 2, "make": "Arsenal", "model": "MIR-38B f3.5 65mm"}  # no serial in the profile
+PLACE = {"latitude": 47.7047556, "longitude": -122.1135463}
+
+
+def _with_leftovers(folder, *more):
+    values = {**dict.fromkeys(OLD_ISO, "400"), **OLD_LENS, **OLD_PLACE}
+    return _tif(folder / "Harbor R64 001-positive-final.tif", *OLD, "-Artist=Me", "-XMP-xmp:Rating=4",
+                "-XMP-exif:DateTimeDigitized=2020:01:01 10:00:00",
+                *[f"-{t}#={v}" for t, v in values.items()], *more)
+
+
+def _log(folder, **frame):
+    _write(folder.parents[2] / "dl" / "R64.zip", _roll([_frame(1, **frame)]))
+
+
+def test_finals_leave_no_value_that_contradicts_the_log(filled, capsys):
+    folder, run = filled
+    _log(folder, lens=MIR, location=PLACE)
+    final = _with_leftovers(folder)
+    before = fs._read_grouped([final], True)[final.name]
+    assert set(OLD_ISO) | set(OLD_LENS) | set(OLD_PLACE) <= set(before)
+    mine = _tags(final, *MINE, "-XMP-xmp:Rating")
+    assert run() == 0
+    out = capsys.readouterr().out
+    assert "XMP-aux:LensID: 42 → (removed)" in out
+    assert "EXIF:GPSAltitude: 300 m → (removed)" in out
+    assert run("--write") == 0, capsys.readouterr().err
+    after = fs._read_grouped([final], True)[final.name]
+    assert not (set(OLD_LENS) | set(OLD_PLACE)) & set(after)
+    assert {str(after[t]) for t in OLD_ISO} == {"200"}
+    assert after["XMP-exif:DateTimeDigitized"].startswith("2026:03:02 10:01:07")
+    assert after["EXIF:LensModel"] == "MIR 38B 65mm f/3.5"
+    assert _tags(final, *MINE, "-XMP-xmp:Rating") == mine
+    capsys.readouterr()
+    assert run() == 0
+    assert "0 of 3 final file(s) would change." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("logged", [False, True])
+def test_finals_keep_lens_and_place_details_when_neither_changes(filled, capsys, logged):
+    folder, run = filled
+    if logged:  # the log names the lens and place the file already has
+        _log(folder, lens=MIR, location=PLACE)
+        final = _with_leftovers(folder, "-EXIF:LensModel=MIR 38B 65mm f/3.5", "-GPSLatitude=47.7047556",
+                                "-GPSLongitude=122.1135463", "-GPSLongitudeRef=W")
+    else:
+        _log(folder, lens=None)
+        final = _with_leftovers(folder)
+    before = fs._read_grouped([final], True)[final.name]
+    assert run("--write") == 0, capsys.readouterr().err
+    after = fs._read_grouped([final], True)[final.name]
+    for tag in [*OLD_LENS, *OLD_PLACE]:
+        assert after[tag] == before[tag], tag
+
+
+def test_finals_write_fails_when_a_removed_value_is_still_there(filled, capsys, monkeypatch):
+    folder, run = filled
+    _log(folder, lens=MIR)
+    _with_leftovers(folder)
+    read, calls = fs._read_grouped, []
+
+    def altered(paths, numeric):
+        result = read(paths, numeric)
+        calls.append(numeric)
+        if len(calls) == 3:  # the read after the write
+            result["Harbor R64 001-positive-final.tif"]["XMP-aux:LensID"] = 42
+        return result
+
+    monkeypatch.setattr(fs, "_read_grouped", altered)
+    assert run("--write") == 1
+    assert "XMP-aux:LensID: not removed" in capsys.readouterr().err
