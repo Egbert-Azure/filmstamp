@@ -1,0 +1,154 @@
+"""Finished files ("<scan name>-final.tif"): one frame per name, ignored by every tab
+except Fill's final-files mode, which replaces camera data with Exif Notes values."""
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+import filmstamp as fs
+from test_exifnotes import PROFILE, _frame, _roll, _write
+
+NAMES = ["Pentacon R64 001.tif", "Pentacon R64 001-positive.tif", "Harbor R64 001-positive-final.tif",
+         "Harbor R64 001-positive-final-2.tif"]
+
+
+def _tif(path, *tags):
+    Image.new("RGB", (16, 16)).save(path)
+    if tags:
+        subprocess.run(["exiftool", "-q", "-overwrite_original", *tags, str(path)], check=True)
+    return path
+
+
+def _tags(path, *names):
+    out = subprocess.run(["exiftool", "-json", "-G1", "-a", *names, str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)[0]
+
+
+@pytest.mark.parametrize("name", NAMES + ["R64-001-final.tif", "R64-001-final-2.tif"])
+def test_every_version_belongs_to_the_same_frame(name):
+    assert fs.parse_frame_number(name) == 1
+    assert fs.parse_frame_ref(name) == ("64", 1)
+
+
+@pytest.fixture
+def folder(tmp_path):
+    folder = tmp_path / "root" / "Cam" / "R64-1234"
+    folder.mkdir(parents=True)
+    for name in NAMES:
+        _tif(folder / name)
+    return folder
+
+
+def test_stamp_sheet_and_positives_ignore_finals(folder):
+    mapping, errors, _ = fs.build_mapping(folder, [1], 0, None, fs.DEFAULT_EXTENSIONS)
+    assert not errors
+    assert [p.name for p in mapping[1]] == ["Pentacon R64 001-positive.tif", "Pentacon R64 001.tif"]
+    assert fs.select_sheet_files(folder, "64")[1].path.name == "Pentacon R64 001-positive.tif"
+    (folder / "Pentacon R64 001-positive.tif").unlink()
+    assert fs.select_sheet_files(folder, "64")[1].path.name == "Pentacon R64 001.tif"
+    assert [p.name for p in fs.folder_images(folder)] == ["Pentacon R64 001.tif"]
+    (folder / "sub").mkdir()
+    _tif(folder / "sub" / "Pentacon R64 001.tif")
+    _tif(folder / "sub" / "Pentacon R64 001-final.tif")
+    plan = fs.plan_positives(folder, "64")
+    assert not plan.problems
+    assert [(m.source.name, m.target.name) for m in plan.moves] == [
+        ("Pentacon R64 001.tif", "Pentacon R64 001-positive.tif")]
+
+
+OLD = ["-EXIF:DateTimeOriginal=2020:01:01 10:00:00", "-EXIF:FNumber=2.8", "-EXIF:ISO=400",
+       "-EXIF:LensModel=Old Lens", "-GPSLatitude=1", "-GPSLatitudeRef=N", "-GPSLongitude=2",
+       "-GPSLongitudeRef=E", "-XMP-photoshop:DateCreated=2020:01:01 10:00:00",
+       "-IPTC:DateCreated=2020:01:01", "-XMP-dc:Title=My title", "-XMP-dc:Description=My caption",
+       "-XMP-xmp:Label=Green", "-XMP-dc:Subject=Mine", "-IPTC:Keywords=Mine"]
+MINE = ["-XMP-dc:Title", "-XMP-dc:Description", "-XMP-xmp:Label", "-XMP-dc:Subject", "-IPTC:Keywords",
+        "-XMP-lr:all", "-Artist", "-Copyright"]
+
+
+@pytest.fixture
+def filled(tmp_path, folder):
+    """A folder with old data everywhere, one logged frame, and a run function."""
+    for name in NAMES:
+        _tif(folder / name, *OLD)
+    _tif(folder / "Harbor R64 002-final.tif", *OLD)
+    downloads = tmp_path / "dl"
+    downloads.mkdir()
+    _write(downloads / "R64.zip", _roll([_frame(1, lens=None)]))
+    profile = tmp_path / "p.toml"
+    text = PROFILE.read_text()
+    text = re.sub(r"(?m)^safety_root *=.*$", f'safety_root = "{tmp_path / "root"}"', text)
+    text = re.sub(r"(?m)^downloads_dir *=.*$", f'downloads_dir = "{downloads}"', text)
+    profile.write_text(text)
+
+    def run(*more):
+        return fs.run_fill(["R64", "--finals", "--profile", str(profile), *more])
+
+    return folder, run
+
+
+def test_finals_dry_run_shows_old_and_new_and_writes_nothing(filled, capsys):
+    folder, run = filled
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    assert run() == 0
+    out = capsys.readouterr().out
+    assert "2020:01:01 10:00:00 → 2026:03:02 10:01:07" in out
+    assert "2 of 3 final file(s) would change." in out
+    assert "not in the film log" in out
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+
+
+def test_finals_write_replaces_camera_data_only(filled, capsys):
+    folder, run = filled
+    untouched = {n: (folder / n).read_bytes() for n in NAMES[:2] + ["Harbor R64 002-final.tif"]}
+    finals = [folder / n for n in NAMES[2:]]
+    mine = [_tags(p, *MINE) for p in finals]
+    assert run("--write") == 0
+    for path, kept in zip(finals, mine):
+        assert _tags(path, *MINE) == kept
+        got = _tags(path, "-EXIF:DateTimeOriginal", "-EXIF:FNumber", "-EXIF:ISO", "-EXIF:LensModel",
+                    "-EXIF:GPSLatitude", "-XMP-photoshop:DateCreated", "-IPTC:DateCreated", "-EXIF:Model")
+        assert got["ExifIFD:DateTimeOriginal"] == "2026:03:02 10:01:07"
+        assert got["XMP-photoshop:DateCreated"].startswith("2026:03:02 10:01:07")
+        assert got["IPTC:DateCreated"] == "2026:03:02"
+        assert got["ExifIFD:FNumber"] == 5.6
+        assert got["ExifIFD:ISO"] == 200
+        assert got["IFD0:Model"] == "Pentacon Six TL"
+        # nothing logged for lens or place: the old values stay
+        assert got["ExifIFD:LensModel"] == "Old Lens"
+        assert "GPS:GPSLatitude" in got
+    assert {n: (folder / n).read_bytes() for n in untouched} == untouched
+    capsys.readouterr()
+    assert run() == 0
+    assert "0 of 3 final file(s) would change." in capsys.readouterr().out
+
+
+def test_finals_refuses_an_afilm_export_and_hand_chosen_gear(filled):
+    folder, run = filled
+    with pytest.raises(fs.FilmstampError, match="Final files"):
+        run("--camera", "pentacon", "--film", "kodak gold")
+    afilm = Path(__file__).resolve().parent / "fixtures" / "R11.zip"
+    with pytest.raises(fs.FilmstampError, match="Exif Notes"):
+        fs.run_fill([str(afilm), str(folder), "--finals", "--profile", str(folder.parents[2] / "p.toml")])
+
+
+def test_finals_west_longitude_settles_and_subseconds_stay_with_an_unchanged_time(filled, capsys):
+    folder, run = filled
+    downloads = folder.parents[2] / "dl"
+    _write(downloads / "R64.zip", _roll([_frame(1, lens=None, location={"latitude": 47.7047556, "longitude": -122.1135463})]))
+    final = folder / "Harbor R64 001-positive-final.tif"
+    _tif(final, "-EXIF:DateTimeOriginal=2026:03:02 10:01:07", "-EXIF:SubSecTimeOriginal=532",
+         "-GPSLatitude=47.7047556", "-GPSLatitudeRef=N", "-GPSLongitude=122.1135463", "-GPSLongitudeRef=W")
+    assert run() == 0
+    block = capsys.readouterr().out.split(f"{final.name}:")[1].split("  1  ")[0]
+    assert "SubSec" not in block and "GPSL" not in block
+    assert run("--write") == 0
+    got = _tags(final, "-EXIF:SubSecTimeOriginal", "-EXIF:GPSLongitudeRef")
+    assert str(got["ExifIFD:SubSecTimeOriginal"]) == "532"
+    assert got["GPS:GPSLongitudeRef"] == "West"
+    capsys.readouterr()
+    assert run() == 0
+    assert "0 of 3 final file(s) would change." in capsys.readouterr().out

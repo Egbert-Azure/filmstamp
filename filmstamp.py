@@ -11,6 +11,7 @@ import base64
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -551,8 +552,22 @@ def format_capture_time(dt_local: datetime, zone: ZoneInfo) -> tuple[str, str, s
 _FRAME_NUM_RE = re.compile(r"(\d+)(?!.*\d)")
 
 
+# A finished file exported from Lightroom: "<scan name>-final", and "-final-2", "-final-3"
+# for further versions of the same frame. Only Fill's final-files mode works on these.
+_FINAL_RE = re.compile(r"-final(?:-\d+)?$", re.IGNORECASE)
+
+
+def is_final(path: Path) -> bool:
+    return bool(_FINAL_RE.search(path.stem))
+
+
+def scan_stem(filename: str) -> str:
+    """The name without extension and without the final-file ending."""
+    return _FINAL_RE.sub("", Path(filename).stem)
+
+
 def parse_frame_number(filename: str) -> int | None:
-    match = _FRAME_NUM_RE.search(Path(filename).stem)
+    match = _FRAME_NUM_RE.search(scan_stem(filename))
     return int(match.group(1)) if match else None
 
 
@@ -573,7 +588,8 @@ def build_mapping(
     errors: list[str] = []
     warnings: list[str] = []
     all_files = sorted(
-        p for p in scan_dir.iterdir() if p.is_file() and p.suffix.lower() in extensions
+        p for p in scan_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in extensions and not is_final(p)
     )
     if include_glob:
         included = [p for p in all_files if fnmatch.fnmatch(p.name, include_glob)]
@@ -1369,7 +1385,7 @@ IN_LIGHTROOM_MESSAGE = (
 )
 
 
-def find_lightroom_files(folder: Path) -> list[Path]:
+def find_lightroom_files(folder: Path, finals: bool = False) -> list[Path]:
     """Files carrying Lightroom-written XMP. Cloud placeholders are downloaded first.
 
     Markers: a Lightroom software agent in the XMP edit history or CreatorTool, or any
@@ -1377,7 +1393,7 @@ def find_lightroom_files(folder: Path) -> list[Path]:
     XMP-lr:HierarchicalSubject itself. The limit: no marker is not proof that the roll
     was never imported (Lightroom writes XMP only when told to or when auto-write is
     on)."""
-    candidates = folder_images(folder)
+    candidates = folder_images(folder, finals)
     materialize(candidates)
     marked: list[Path] = []
     for i in range(0, len(candidates), 200):
@@ -1397,8 +1413,9 @@ def find_lightroom_files(folder: Path) -> list[Path]:
     return marked
 
 
-def folder_images(folder: Path) -> list[Path]:
-    return [p for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.lower() in SHEET_EXTENSIONS]
+def folder_images(folder: Path, finals: bool = False) -> list[Path]:
+    return [p for p in sorted(folder.iterdir())
+            if p.is_file() and p.suffix.lower() in SHEET_EXTENSIONS and (finals or not is_final(p))]
 
 
 def lightroom_notice(marked: list[Path]) -> str:
@@ -2229,7 +2246,7 @@ def parse_frame_ref(filename: str) -> tuple[str, int]:
     """(roll number, frame number) from a finished-file name; the frame number may sit
     anywhere in the name, after a title. Zero or several distinct matches is a hard
     error naming the file."""
-    matches = {(int(r), int(a or b or c)) for r, a, b, c in SHEET_FRAME_RE.findall(Path(filename).stem)}
+    matches = {(int(r), int(a or b or c)) for r, a, b, c in SHEET_FRAME_RE.findall(scan_stem(filename))}
     if len(matches) != 1:
         raise FilmstampError(
             f"Cannot read a single 'R<roll> <frame>' reference from {filename!r} "
@@ -2290,7 +2307,7 @@ def select_sheet_files(folder: Path, folder_roll: str) -> dict[int, SheetFrame]:
     the plain .tif. Export/ and everything that is not an image are not looked at."""
     candidates: dict[int, list[tuple[int, Path, str]]] = {}
     for p in sorted(folder.iterdir()):
-        if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in SHEET_EXTENSIONS:
+        if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in SHEET_EXTENSIONS or is_final(p):
             continue
         roll, frame = parse_frame_ref(p.name)
         if frame == 0:
@@ -2822,7 +2839,7 @@ def _positive_candidates(folder: Path) -> list[Path]:
             continue
         if rel.parts[0].casefold() in POSITIVE_SKIP_FOLDERS:
             continue
-        if p.suffix.lower() in DEFAULT_EXTENSIONS:
+        if p.suffix.lower() in DEFAULT_EXTENSIONS and not is_final(p):
             found.append(p)
     return found
 
@@ -2834,7 +2851,7 @@ def plan_positives(folder: Path, folder_roll: str, force: bool = False) -> Posit
     existing: dict[int, Path] = {}
     problems: list[str] = []
     for p in sorted(folder.iterdir()):
-        if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in DEFAULT_EXTENSIONS:
+        if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in DEFAULT_EXTENSIONS or is_final(p):
             continue
         try:
             roll, frame = parse_frame_ref(p.name)
@@ -3389,7 +3406,7 @@ def run_audit(argv: list[str]) -> int:
         by_frame: dict[int, list[Path]] = {}
         wrong_roll: list[tuple[Path, str]] = []
         for p in sorted(folder.iterdir()):
-            if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in SHEET_EXTENSIONS:
+            if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in SHEET_EXTENSIONS or is_final(p):
                 continue
             file_roll, frame = parse_frame_ref(p.name)
             if file_roll != folder_roll:
@@ -3650,20 +3667,203 @@ def verify_fill(add: dict[str, object], remove: dict[str, list[str]], before: di
     return problems
 
 
-def fill_files(folder: Path, folder_roll: str) -> tuple[dict[int, list[Path]], list[Path]]:
+def fill_files(
+    folder: Path, folder_roll: str, finals_only: bool = False
+) -> tuple[dict[int, list[Path]], list[Path]]:
     """The roll folder's images by frame number, downloaded if they were placeholders."""
     by_frame: dict[int, list[Path]] = {}
     for p in sorted(folder.iterdir()):
         if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in SHEET_EXTENSIONS:
+            continue
+        if finals_only and (not is_final(p) or p.is_symlink()):
             continue
         file_roll, frame = parse_frame_ref(p.name)
         if file_roll == folder_roll:
             by_frame.setdefault(frame, []).append(p)
     all_files = [p for paths in by_frame.values() for p in paths]
     if not all_files:
-        raise FilmstampError(f"No image files for R{folder_roll} found in {folder}.")
+        kind = "final" if finals_only else "image"
+        raise FilmstampError(f"No {kind} files for R{folder_roll} found in {folder}.")
     materialize(all_files)
     return by_frame, all_files
+
+
+# ---------------------------------------------------------------------------
+# Fill, final files only — replaces camera data with the Exif Notes values.
+# Titles, captions, labels, ratings, keywords, artist and copyright are never written.
+# A value the log does not have is left as it is in the file.
+# ---------------------------------------------------------------------------
+
+_CAMERA_TAGS = (
+    "EXIF:DateTimeOriginal", "EXIF:CreateDate", "EXIF:OffsetTimeOriginal", "EXIF:SubSecTimeOriginal",
+    "EXIF:Make", "EXIF:Model", "EXIF:SerialNumber", "EXIF:LensMake", "EXIF:LensModel", "XMP-aux:Lens",
+    "EXIF:LensSerialNumber", "EXIF:FocalLength", "EXIF:FNumber", "EXIF:ExposureTime", "EXIF:ISO",
+    "EXIF:GPSLatitude", "EXIF:GPSLatitudeRef", "EXIF:GPSLongitude", "EXIF:GPSLongitudeRef",
+)
+_EXIF_GROUPS = {"IFD0", "ExifIFD", "GPS"}
+# Written by ExifTool itself, or a position inside the file: may differ after any write.
+_REWRITTEN_RE = re.compile(r"XMPToolkit|IPTCDigest|Offsets?$|ThumbnailImage|PreviewImage")
+
+
+def _read_grouped(paths: list[Path], numeric: bool) -> dict[str, dict[str, object]]:
+    """{file name: {"Group:Tag": value}}, with the EXIF directories named "EXIF"."""
+    proc = subprocess.run(
+        ["exiftool", "-charset", "iptc=UTF8", "-json", "-G1", "-a", *(["-n"] if numeric else []),
+         "--System:all", "--File:all", "--Composite:all", "--ExifTool:all", *[str(p) for p in paths]],
+        capture_output=True, text=True, check=True,
+    )
+    result = {}
+    for record in json.loads(proc.stdout):
+        tags = {}
+        for key, value in record.items():
+            if key == "SourceFile":
+                continue
+            group, _, name = key.partition(":")
+            tags[f"EXIF:{name}" if group in _EXIF_GROUPS else key] = value
+        result[Path(record["SourceFile"]).name] = tags
+    return result
+
+
+def _same_value(tag: str, old: object, new: str) -> bool:
+    def number(v: object) -> float | None:
+        try:
+            top, _, bottom = str(v).partition("/")
+            return float(top) / float(bottom or 1)
+        except (ValueError, ZeroDivisionError):
+            return None
+
+    if old is None:
+        return False
+    a, b = number(old), number(new)
+    if a is not None and b is not None:
+        if "GPS" in tag:  # degrees: a relative tolerance would hide a hundred metres
+            return math.isclose(a, b, rel_tol=0, abs_tol=1e-6)
+        return math.isclose(a, b, rel_tol=1e-4)
+    return str(old).strip() == new.strip()
+
+
+def replacement_tags(record: FrameRecord, camera: dict, present: dict) -> dict[str, str]:
+    """The camera data the log has for this frame. A second copy of a value (XMP, IPTC) is
+    included only when the file already carries it, so that no copy keeps the old one."""
+    built = build_frame_tags(record, camera, {}, [])
+    tags = {t: str(built[t]) for t in _CAMERA_TAGS if built[t] not in ("", None)}
+    if "LENS-FALLBACK" in record.flags or record.unknown_lens:
+        tags = {t: v for t, v in tags.items() if t not in _FILL_LENS_TAGS}
+    # EXIF holds degrees without a sign; the reference tag says which half of the globe.
+    for tag in ("EXIF:GPSLatitude", "EXIF:GPSLongitude"):
+        if tag in tags:
+            tags[tag] = tags[tag].lstrip("-")
+    # The log has whole seconds: the same moment keeps the fraction the file has.
+    if str(present.get("EXIF:DateTimeOriginal")) == tags.get("EXIF:DateTimeOriginal"):
+        fraction = present.get("EXIF:SubSecTimeOriginal")
+        if fraction is not None:
+            tags["EXIF:SubSecTimeOriginal"] = str(fraction)
+
+    stamp = tags.get("EXIF:DateTimeOriginal", "")
+    offset = tags.get("EXIF:OffsetTimeOriginal", "")
+    subsec = tags.get("EXIF:SubSecTimeOriginal", "")
+    day, _, clock = stamp.partition(" ")
+    full = stamp + (f".{subsec}" if subsec else "") + offset
+
+    def signed(axis: str, negative: str) -> str:
+        value = tags.get(f"EXIF:GPS{axis}", "")
+        return f"-{value}" if value and tags.get(f"EXIF:GPS{axis}Ref") == negative else value
+
+    copies = {
+        "XMP-photoshop:DateCreated": full, "XMP-exif:DateTimeOriginal": full,
+        "XMP-xmp:CreateDate": stamp,
+        "IPTC:DateCreated": day, "IPTC:TimeCreated": clock + offset if clock else "",
+        "IPTC:DigitalCreationDate": day, "IPTC:DigitalCreationTime": clock + offset if clock else "",
+        "EXIF:OffsetTimeDigitized": offset, "EXIF:SubSecTimeDigitized": subsec,
+        "XMP-tiff:Make": tags.get("EXIF:Make", ""), "XMP-tiff:Model": tags.get("EXIF:Model", ""),
+        "XMP-aux:SerialNumber": tags.get("EXIF:SerialNumber", ""),
+        "XMP-exifEX:BodySerialNumber": tags.get("EXIF:SerialNumber", ""),
+        "XMP-exifEX:LensMake": tags.get("EXIF:LensMake", ""),
+        "XMP-exifEX:LensModel": tags.get("EXIF:LensModel", ""),
+        "XMP-exifEX:LensSerialNumber": tags.get("EXIF:LensSerialNumber", ""),
+        "XMP-aux:LensSerialNumber": tags.get("EXIF:LensSerialNumber", ""),
+        "EXIF:ApertureValue": tags.get("EXIF:FNumber", ""),
+        "EXIF:ShutterSpeedValue": tags.get("EXIF:ExposureTime", ""),
+        "XMP-exif:FNumber": tags.get("EXIF:FNumber", ""),
+        "XMP-exif:ApertureValue": tags.get("EXIF:FNumber", ""),
+        "XMP-exif:ExposureTime": tags.get("EXIF:ExposureTime", ""),
+        "XMP-exif:ShutterSpeedValue": tags.get("EXIF:ExposureTime", ""),
+        "XMP-exif:FocalLength": tags.get("EXIF:FocalLength", ""),
+        "XMP-exif:ISO": tags.get("EXIF:ISO", ""),
+        "XMP-exif:GPSLatitude": signed("Latitude", "S"),
+        "XMP-exif:GPSLongitude": signed("Longitude", "W"),
+    }
+    tags.update({t: v for t, v in copies.items() if v and t in present})
+    return tags
+
+
+def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Path], write: bool) -> int:
+    """Shows old and new values per file; with `write`, replaces them and checks that
+    nothing else in the file changed."""
+    before = _read_grouped(all_files, numeric=True)
+    shown = _read_grouped(all_files, numeric=False)
+    items: list[tuple[Path, dict[str, str]]] = []
+    for r in records:
+        for path in sorted(r.scan_paths):
+            old = before[path.name]
+            tags = replacement_tags(r, camera, old)
+            changes = {t: v for t, v in tags.items() if not _same_value(t, old.get(t), v)}
+            if changes:
+                items.append((path, changes))
+            state = f"{len(changes)} value(s) would change" if changes else "already matches the log"
+            print(f"{r.frame_number:>3}  {path.name}: {state}")
+            for tag, value in changes.items():
+                # GPS positions print in decimal degrees on both sides, so they compare by eye.
+                source = old if tag in ("EXIF:GPSLatitude", "EXIF:GPSLongitude") else shown[path.name]
+                print(f"       {tag}: {source.get(tag, '(none)')} → {value}")
+            kept = [label for label, tag in
+                    (("lens", "EXIF:LensModel"), ("place", "EXIF:GPSLatitude"),
+                     ("aperture", "EXIF:FNumber"), ("shutter", "EXIF:ExposureTime"))
+                    if tag not in tags and tag in old]
+            if kept:
+                print(f"       kept as in the file, not in the log: {', '.join(kept)}")
+    print(f"\n{len(items)} of {len(all_files)} final file(s) would change.")
+    if not items:
+        print("\nThere is nothing to write.")
+        return 0
+    if not write:
+        print("\nNothing was written. Re-run with --write to replace these values.")
+        return 0
+
+    with tempfile.TemporaryDirectory(prefix="filmstamp-fill-") as tmp:
+        lines = []
+        for i, (path, changes) in enumerate(items):
+            for j, (tag, value) in enumerate(changes.items()):
+                value_path = Path(tmp) / f"value-{i}-{j}.txt"
+                value_path.write_text(value, encoding="utf-8")
+                lines.append(f"-{tag}<={value_path}")
+            lines += [str(path), "-execute"]
+        argfile = Path(tmp) / "args.txt"
+        argfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        proc = subprocess.run(
+            ["exiftool", "-charset", "iptc=UTF8", "-@", str(argfile), "-common_args", "-overwrite_original_in_place"],
+            capture_output=True, text=True,
+        )
+    after = _read_grouped([p for p, _ in items], numeric=True)
+    failed = False
+    for path, changes in items:
+        old, new = before[path.name], after[path.name]
+        problems = [f"{t}: not written" for t, v in changes.items() if t not in new]
+        problems += [
+            f"{t}: changed though it should not"
+            for t in sorted(set(old) | set(new))
+            if t not in changes and old.get(t) != new.get(t) and not _REWRITTEN_RE.search(t)
+        ]
+        if problems:
+            failed = True
+            print(f"VERIFICATION FAILED {path.name}: {'; '.join(problems)}", file=sys.stderr)
+    if proc.returncode != 0:
+        failed = True
+        print(f"ExifTool reported an error:\n{(proc.stdout + proc.stderr).strip()}", file=sys.stderr)
+    if failed:
+        return 1
+    print(f"\nReplaced and verified in {len(items)} final file(s); nothing else changed.")
+    return 0
 
 
 def resolve_manual_gear(
@@ -3708,6 +3908,9 @@ def run_fill(argv: list[str]) -> int:
     parser.add_argument("--camera", help="for a roll with no roll export: camera name in the profile")
     parser.add_argument("--film", help="for a roll with no roll export: film stock name in the profile")
     parser.add_argument("--lens", help="for a roll with no roll export: the lens, if known")
+    parser.add_argument("--finals", action="store_true",
+                        help="work on the '-final' files only and replace their camera data with the "
+                             "Exif Notes values; scans are not touched")
     args = parser.parse_args(argv)
     if args.force:
         raise FilmstampError(
@@ -3723,6 +3926,8 @@ def run_fill(argv: list[str]) -> int:
     manual = bool(args.camera or args.film or args.lens)
     if manual and not (args.camera and args.film):
         raise FilmstampError("Filling without a roll export needs both --camera and --film.")
+    if manual and args.finals:
+        raise FilmstampError("Final files are filled from an Exif Notes export, not by hand.")
     export_arg = str(args.roll)
     if manual and not ROLL_SHORTHAND_RE.match(export_arg):
         raise FilmstampError("With --camera and --film, give the roll as 'R13', not an export file.")
@@ -3735,7 +3940,8 @@ def run_fill(argv: list[str]) -> int:
         if folder is None:
             folder = resolve_scan_folder_shorthand(shorthand, safety_root)
         if not manual:
-            export_path = finished_roll_export(shorthand, folder, Path(downloads).expanduser(), film_log(profile))
+            preferred = EXIF_NOTES if args.finals else film_log(profile)
+            export_path = finished_roll_export(shorthand, folder, Path(downloads).expanduser(), preferred)
     elif folder is None:
         raise FilmstampError("A folder is required unless the first argument is a roll shorthand like 'R49'.")
     validate_scan_path(folder, safety_root)
@@ -3754,6 +3960,10 @@ def run_fill(argv: list[str]) -> int:
     else:
         roll, _, tmpdir = load_export(export_path)
         try:
+            if args.finals and not is_exif_notes(roll):
+                raise FilmstampError(
+                    f"{export_path.name} is not an Exif Notes export. Final files take Exif Notes values only."
+                )
             roll_name = _require(roll, "name", "on the roll")
             export_roll = parse_roll_number(roll_name)
             if export_roll is None or str(int(export_roll)) != folder_roll:
@@ -3767,6 +3977,22 @@ def run_fill(argv: list[str]) -> int:
             if tmpdir is not None:
                 tmpdir.cleanup()
             raise
+
+    if args.finals:
+        try:
+            by_frame, all_files = fill_files(folder, folder_roll, finals_only=True)
+            frame_numbers = {int(k) for k in roll.get("frames", {})}
+            logged = {n: p for n, p in by_frame.items() if n in frame_numbers}
+            records, _, _ = build_frame_records(roll, profile, camera, logged, None, None, fill=True)
+        finally:
+            if tmpdir is not None:
+                tmpdir.cleanup()
+        print(f"FILL FINAL FILES ({'WRITE' if args.write else 'dry run, nothing is written'}) — "
+              f"{roll_name.strip()} — {folder.resolve().name}\n")
+        unlogged = sorted(set(by_frame) - frame_numbers)
+        if unlogged:
+            print(f"NOTE: frame(s) {', '.join(map(str, unlogged))} not in the film log: left as they are.")
+        return run_fill_finals(records, camera, all_files, args.write)
 
     roll_defaults = profile.get("roll_defaults", {})
     filter_name = "" if manual else resolve_filter(roll_defaults.get("filter", ""), profile)
@@ -3808,7 +4034,7 @@ def run_fill(argv: list[str]) -> int:
     # Evidence that Save Metadata to Files has happened is required. A Title, or
     # Lightroom-written XMP, is the marker. Without it the roll is not in Lightroom
     # (use `filmstamp R## --write`) or step 1 was skipped; either way, stop.
-    lr_marked = find_lightroom_files(folder)
+    lr_marked = find_lightroom_files(folder, finals=True)
     has_title = any(before.get(p.name, {}).get("Title") for p in all_files)
     if not lr_marked and not has_title:
         raise FilmstampError(

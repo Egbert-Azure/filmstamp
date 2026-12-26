@@ -89,3 +89,15 @@ The title, `XMP-dc:Title`, is never written.
 - Use **Fill**. It adds missing tags and keywords, and never overwrites or clears a value.
 - The only thing it removes is a keyword you have listed as retired.
 - It needs a title or Lightroom's metadata in the folder. In Lightroom, run **Save Metadata to Files** first.
+
+## Finished files
+
+Names ending in `-final` or `-final-<number>` are finished exports and belong to the frame named before that ending. Positives, Stamp, the contact sheet and audit ignore them.
+
+Fill with **Final files only, use Exif Notes values** (`fill --finals`) works on these files only:
+
+- It takes an Exif Notes export, not an afilm one.
+- It replaces date and time, camera, lens, focal length, aperture, shutter speed, ISO and GPS, including the copies of these values in XMP and IPTC.
+- It never writes titles, captions, labels, ratings, keywords, artist or copyright. Place keywords therefore keep the old place.
+- A value the log does not have, and every frame without a log entry, stays as it is.
+- After writing, it checks that nothing else in the file changed.

@@ -70,6 +70,8 @@ Then type `R49` in the app. It first shows what it would do. **Write** only ligh
 
 Once a roll is in your Lightroom catalog, use **Fill**, not Stamp. Fill adds what is missing and never overwrites a value. The only thing it removes is a keyword you have listed as retired, such as an old film name. It also tells you when a date in a file differs from your log.
 
+**Finished files.** A file whose name ends in `-final` (or `-final-2`, `-final-3`) is a finished export of a frame, such as `Pentacon R49 007-final.tif`. All tabs except Fill leave these files alone. In Fill, tick **Final files only, use Exif Notes values** to replace the camera data in them with what Exif Notes logged: date and time, camera, lens, aperture, shutter speed, ISO and place. It shows old and new values first. Titles, captions, labels and keywords stay, scans are not touched, and a value the log does not have stays as it is. In the Terminal: `filmstamp fill R49 --finals`.
+
 ![Fill](docs/screenshot-fill.png)
 
 No log for a roll? Pick camera and film yourself. Date, exposure and place stay empty, because nobody knows them.

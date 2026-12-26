@@ -1247,6 +1247,8 @@ final class FillModel: ObservableObject, BusyModel {
     /// Files the passed dry run would add tags to.
     @Published var pending = 0
     @Published var written = false
+    /// Work on the "-final" files only and replace their camera data with the Exif Notes values.
+    @Published var finalsOnly = false
     /// The roll has no export, so camera and film are chosen by hand.
     @Published var manual = false
     @Published var bad: [BadValue] = []
@@ -1268,7 +1270,7 @@ final class FillModel: ObservableObject, BusyModel {
     private var task: Task<Void, Never>?
 
     var rollID: String { roll.trimmingCharacters(in: .whitespaces).uppercased() }
-    var currentKey: String { "\(rollID)|\(export ?? "")|\(folder ?? "")|\(manual ? "\(camera)|\(film)|\(lens)" : "")" }
+    var currentKey: String { "\(finalsOnly)|\(rollID)|\(export ?? "")|\(folder ?? "")|\(manual ? "\(camera)|\(film)|\(lens)" : "")" }
     var fixedLens: Bool { cameras.first { $0.key == camera }?.fixedLens ?? false }
     var canWrite: Bool { busy == nil && folder != nil && checkedKey == currentKey && pending > 0 && !written }
 
@@ -1330,6 +1332,7 @@ final class FillModel: ObservableObject, BusyModel {
 
     private var args: [String] {
         var a = ["fill", manual ? rollID : export ?? rollID, folder ?? ""]
+        if finalsOnly { a.append("--finals") }
         if manual {
             a += ["--camera", camera, "--film", film]
             if !lens.isEmpty && !fixedLens { a += ["--lens", lens] }
@@ -1339,6 +1342,10 @@ final class FillModel: ObservableObject, BusyModel {
 
     private func start(noExport: Bool) async {
         guard noExport else { await check(); return }
+        if finalsOnly {
+            message = (.error, "No Exif Notes export for \(rollID). Final files take Exif Notes values only.")
+            return
+        }
         let gear = await loadGear()
         let found = await loadLenses()
         if Task.isCancelled { return }
@@ -1354,7 +1361,13 @@ final class FillModel: ObservableObject, BusyModel {
         if !camera.isEmpty && !film.isEmpty { task = Task { await check() } }
     }
 
-    /// The dry run: lists what would be added, writes nothing.
+    /// The mode changed: the passed dry run no longer applies.
+    func modeChanged() {
+        checkedKey = nil; pending = 0; written = false; log = ""
+        if folder != nil { task = Task { await check() } }
+    }
+
+    /// The dry run: lists what would be added or replaced, writes nothing.
     func check() async {
         guard folder != nil, busy == nil else { return }
         if manual && (camera.isEmpty || film.isEmpty) { return }
@@ -1373,6 +1386,13 @@ final class FillModel: ObservableObject, BusyModel {
             return
         }
         checkedKey = key
+        if finalsOnly {
+            pending = Int(firstMatch(#"^(\d+) of \d+ final file\(s\) would change"#, in: r.out) ?? "") ?? 0
+            message = pending > 0
+                ? (.ok, "\(pending) final file(s) would change. Check the old and new values, then Write.")
+                : (.info, "The final files already match the log.")
+            return
+        }
         pending = Int(firstMatch(#"^(\d+) of \d+ file\(s\) would get additions"#, in: r.out) ?? "") ?? 0
         let differing = matches(#"^\s+note: (date differs):"#, in: r.out).count
         let dates = differing > 0 ? " \(differing) file(s) have a date that differs from the log, see below." : ""
@@ -1397,7 +1417,7 @@ final class FillModel: ObservableObject, BusyModel {
         busy = nil
         log = r.out + (r.err.isEmpty ? "" : "\n" + r.err)
         written = true
-        if r.status == 0, let done = firstMatch(#"^(Added and verified in .+)$"#, in: r.out) {
+        if r.status == 0, let done = firstMatch(#"^((?:Added|Replaced) and verified in .+)$"#, in: r.out) {
             message = (.ok, done)
         } else {
             let err = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1464,6 +1484,9 @@ struct FillView: View {
                 .onChange(of: m.film) { m.gearChanged() }
                 .onChange(of: m.lens) { m.gearChanged() }
             }
+            Toggle("Final files only, use Exif Notes values", isOn: $m.finalsOnly)
+                .disabled(m.busy != nil || m.manual)
+                .onChange(of: m.finalsOnly) { m.modeChanged() }
             if let busy = m.busy { ProgressView(busy).controlSize(.small) }
             Banner(kind: m.message.kind, text: m.message.text)
             if let gear = m.unknown { GearForm(gear: gear) { Task { await m.check() } }.id(gear.name) }
