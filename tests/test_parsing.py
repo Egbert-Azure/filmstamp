@@ -2167,6 +2167,18 @@ def test_write_refuses_roll_with_lightroom_xmp(tmp_path, tags):
     assert not fs.find_already_stamped(sorted(scan_dir.glob("*.tif")))
 
 
+def test_write_refuses_roll_whose_only_lightroom_file_is_a_final(tmp_path):
+    scan_dir, export, profile = _audit_setup(tmp_path, n=1)
+    final = scan_dir / "Pentacon Six R99 001-final.tif"
+    Image.new("RGB", (8, 8)).save(final)
+    _lightroom_stamp(final, **{"XMP-xmp:CreatorTool": "Adobe Photoshop Lightroom Classic 15.6 (Macintosh)"})
+    before = {p.name: p.read_bytes() for p in scan_dir.glob("*.tif")}
+    args = fs.parse_args([str(export), str(scan_dir), "--profile", profile, "--write", "--lens", "biometar-80"])
+    with pytest.raises(fs.FilmstampError, match="This roll is in Lightroom"):
+        fs.run(args)
+    assert {p.name: p.read_bytes() for p in scan_dir.glob("*.tif")} == before
+
+
 def test_dry_run_shows_lightroom_refusal(tmp_path, capsys):
     data_json = _extract_fixture("R55 GP3.zip", tmp_path)
     scan_dir = _make_scan_folder(tmp_path)

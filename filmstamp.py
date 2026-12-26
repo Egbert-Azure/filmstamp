@@ -3093,7 +3093,7 @@ def run(args: argparse.Namespace) -> int:
         )
         # Everything this run reads, in one download: the Lightroom check covers the whole
         # folder, and --ext may map files outside it.
-        materialize(folder_images(args.scan_folder) + [p for ps in mapping.values() for p in ps])
+        materialize(folder_images(args.scan_folder, finals=True) + [p for ps in mapping.values() for p in ps])
         warnings = mapping_warnings + warnings
 
         warnings.extend(stock_warnings)
@@ -3104,7 +3104,7 @@ def run(args: argparse.Namespace) -> int:
 
         print_reconciliation_table(roll, roll_number, camera, records, warnings, keywords)
 
-        lightroom_marked = find_lightroom_files(args.scan_folder)
+        lightroom_marked = find_lightroom_files(args.scan_folder, finals=True)
         if lightroom_marked:
             print("!" * 78)
             print(f"REFUSED: {lightroom_notice(lightroom_marked)}")
