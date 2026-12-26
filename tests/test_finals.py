@@ -2,11 +2,13 @@
 except Fill's final-files mode, which replaces camera data with Exif Notes values."""
 import json
 import re
+import struct
 import subprocess
 from pathlib import Path
 
 import pytest
 from PIL import Image
+from PIL.TiffImagePlugin import ImageFileDirectory_v2
 
 import filmstamp as fs
 from test_exifnotes import PROFILE, _frame, _roll, _write
@@ -278,3 +280,78 @@ def test_finals_write_fails_when_a_removed_value_is_still_there(filled, capsys, 
     monkeypatch.setattr(fs, "_read_grouped", altered)
     assert run("--write") == 1
     assert "XMP-aux:LensID: not removed" in capsys.readouterr().err
+
+
+def _box(kind, data):
+    return struct.pack(">I", len(data) + 8) + kind + data
+
+
+def _superbox(kind, label, *content):
+    uuid = kind + bytes.fromhex("00110010800000aa00389b71")
+    return _box(b"jumb", _box(b"jumd", uuid + b"\x03" + label + b"\0") + b"".join(content))
+
+
+CREDENTIALS = _superbox(b"c2pa", b"c2pa", _superbox(
+    b"c2ma", b"urn:test",
+    _superbox(b"cbor", b"c2pa.actions", _box(b"cbor", b"\xa1\x66action\x67created")),
+    _superbox(b"json", b"test.json", _box(b"json", b'{"a":"b"}'))))
+
+
+def _with_credentials(path):
+    """A picture with a minimal Content Credentials block."""
+    image = Image.new("RGB", (16, 16))
+    if path.suffix == ".tif":
+        ifd = ImageFileDirectory_v2()
+        ifd.tagtype[0xCD41] = 7  # undefined bytes
+        ifd[0xCD41] = CREDENTIALS
+        image.save(path, tiffinfo=ifd)
+    else:
+        image.save(path)
+        data = path.read_bytes()
+        segment = b"JP" + struct.pack(">HI", 1, 1) + CREDENTIALS
+        path.write_bytes(data[:2] + b"\xff\xeb" + struct.pack(">H", len(segment) + 2) + segment + data[2:])
+    return path
+
+
+@pytest.mark.parametrize("ext, removed", [("tif", True), ("jpg", False)])
+def test_finals_write_says_when_content_credentials_go(filled, capsys, ext, removed):
+    folder, run = filled
+    for p in folder.glob("*-final*"):
+        p.unlink()
+    final = _with_credentials(folder / f"Harbor R64 001-final.{ext}")
+    assert any(t.startswith("CBOR:") for t in fs._read_grouped([final], True)[final.name])
+    assert run() == 0
+    assert ("Writing will remove the Content Credentials from 1 of them." in capsys.readouterr().out) == removed
+    assert run("--write") == 0, capsys.readouterr().err
+    done = re.search(r"^Replaced and verified in .+$", capsys.readouterr().out, re.M).group()
+    assert ("Content Credentials were removed from 1 of them" in done) == removed
+    left = any(t.startswith("JUMBF:") for t in fs._read_grouped([final], True)[final.name])
+    assert left != removed
+
+
+def test_finals_write_fails_when_content_credentials_are_only_partly_gone(filled, capsys, monkeypatch):
+    folder, run = filled
+    final = _with_credentials(folder / "Harbor R64 001-positive-final.tif")
+    read, calls = fs._read_grouped, []
+
+    def altered(paths, numeric):
+        result = read(paths, numeric)
+        calls.append(numeric)
+        if len(calls) == 3:  # the read after the write
+            result[final.name]["JUMBF:JUMDLabel"] = "c2pa"
+        return result
+
+    monkeypatch.setattr(fs, "_read_grouped", altered)
+    assert run("--write") == 1
+    assert "CBOR:Action: changed though it should not" in capsys.readouterr().err
+
+
+def test_finals_write_accepts_a_new_iptc_envelope_version(filled, capsys):
+    folder, run = filled
+    final = folder / "Harbor R64 001-positive-final.tif"
+    _tif(final, *OLD, "-IPTC:CodedCharacterSet=UTF8")
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-IPTC:EnvelopeRecordVersion=", str(final)], check=True)
+    before = fs._read_grouped([final], True)[final.name]
+    assert "IPTC:CodedCharacterSet" in before and "IPTC:EnvelopeRecordVersion" not in before
+    assert run("--write") == 0, capsys.readouterr().err
+    assert "IPTC:EnvelopeRecordVersion" in fs._read_grouped([final], True)[final.name]

@@ -102,3 +102,4 @@ Fill with **Final files only, use Exif Notes values** (`fill --finals`) works on
 - When the log names another lens, details of the old one that the log does not have are removed: lens range, lens ID, maker, serial number, focal length, 35 mm focal length and maximum aperture. When it has another position, the old altitude is removed. The check before writing lists each removal with the old value.
 - Any other value the log does not have, and every frame without a log entry, stays as it is.
 - After writing, it checks that the new values are in, the removed ones are gone and nothing else in the file changed.
+- Content Credentials (C2PA) that Lightroom added on export are lost when a TIFF is written, because ExifTool drops them. The check and the result say from how many files. In a JPEG they stay, but no longer match the changed file.

@@ -3709,8 +3709,10 @@ _REWRITTEN_RE = re.compile(r"XMPToolkit|IPTCDigest|Offsets?$|ThumbnailImage|Prev
 _CREATED_WITH_BLOCK = {
     "EXIF:ExifVersion", "EXIF:ComponentsConfiguration", "EXIF:ColorSpace", "EXIF:GPSVersionID",
     "EXIF:XResolution", "EXIF:YResolution", "EXIF:ResolutionUnit", "EXIF:YCbCrPositioning",
-    "IPTC:ApplicationRecordVersion",
+    "IPTC:ApplicationRecordVersion", "IPTC:EnvelopeRecordVersion",
 }
+# The groups ExifTool reads a Content Credentials (C2PA) block into.
+_CREDENTIAL_GROUPS = {"JUMBF", "CBOR", "JSON", "Jpeg2000"}
 
 _LENS_NAME_TAGS = ("EXIF:LensModel", "XMP-aux:Lens", "XMP-exifEX:LensModel")
 _POSITION_TAGS = ("EXIF:GPSLatitude", "EXIF:GPSLatitudeRef", "EXIF:GPSLongitude", "EXIF:GPSLongitudeRef",
@@ -3765,6 +3767,12 @@ def _same_value(tag: str, old: object, new: str) -> bool:
             return math.isclose(a, b, rel_tol=0, abs_tol=1e-6)
         return math.isclose(a, b, rel_tol=1e-4)
     return str(old).strip() == new.strip()
+
+
+def credential_tags(tags: dict[str, object]) -> set[str]:
+    """The tags of the file's Content Credentials block; empty when it has none."""
+    found = {t for t in tags if t.partition(":")[0] in _CREDENTIAL_GROUPS}
+    return found if any(t.startswith("JUMBF:") for t in found) else set()
 
 
 def replacement_tags(record: FrameRecord, camera: dict, present: dict) -> dict[str, str]:
@@ -3875,6 +3883,11 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
         print("\nThere is nothing to write.")
         return 0
     if not write:
+        # ExifTool drops the block from a TIFF on any write; in a JPEG it stays.
+        credentials = sum(p.suffix.lower() in (".tif", ".tiff") and bool(credential_tags(before[p.name]))
+                          for p, _ in items)
+        if credentials:
+            print(f"Writing will remove the Content Credentials from {credentials} of them.")
         print("\nNothing was written. Re-run with --write to replace these values.")
         return 0
 
@@ -3897,8 +3910,14 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
         )
     after = _read_grouped([p for p, _ in items], numeric=True)
     failed = False
+    credentials = 0
     for path, changes in items:
         old, new = before[path.name], after[path.name]
+        # Accepted only when the whole block is gone.
+        dropped = credential_tags(old)
+        if any(t.partition(":")[0] in _CREDENTIAL_GROUPS for t in new):
+            dropped = set()
+        credentials += bool(dropped)
         problems = [
             f"{t}: wrote {v}, the file has {new.get(t, 'nothing')}"
             for t, v in changes.items() if v is not None and not _same_value(t, new.get(t), v)
@@ -3907,7 +3926,7 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
         problems += [
             f"{t}: changed though it should not"
             for t in sorted(set(old) | set(new))
-            if t not in changes and old.get(t) != new.get(t) and not _REWRITTEN_RE.search(t)
+            if t not in changes and t not in dropped and old.get(t) != new.get(t) and not _REWRITTEN_RE.search(t)
             and not (t in _CREATED_WITH_BLOCK and t not in old)
         ]
         if problems:
@@ -3916,9 +3935,12 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
     if proc.returncode != 0:
         failed = True
         print(f"ExifTool reported an error:\n{(proc.stdout + proc.stderr).strip()}", file=sys.stderr)
+    note = f"Content Credentials were removed from {credentials} of them" if credentials else ""
     if failed:
+        if note:
+            print(f"\n{len(items)} final file(s) were to be changed; {note}.")
         return 1
-    print(f"\nReplaced and verified in {len(items)} final file(s); nothing else changed.")
+    print(f"\nReplaced and verified in {len(items)} final file(s); {note + ', ' if note else ''}nothing else changed.")
     return 0
 
 
