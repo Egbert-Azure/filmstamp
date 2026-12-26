@@ -152,3 +152,35 @@ def test_finals_west_longitude_settles_and_subseconds_stay_with_an_unchanged_tim
     capsys.readouterr()
     assert run() == 0
     assert "0 of 3 final file(s) would change." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ext", ["tif", "jpg"])
+def test_finals_write_verifies_a_file_without_metadata(filled, capsys, ext):
+    folder, run = filled
+    _write(folder.parents[2] / "dl" / "R64.zip",
+           _roll([_frame(1, location={"latitude": 47.7047556, "longitude": -122.1135463})]))
+    for p in folder.glob("*-final*"):
+        p.unlink()
+    final = _tif(folder / f"Harbor R64 001-final.{ext}")
+    assert run("--write") == 0, capsys.readouterr().err
+    assert _tags(final, "-EXIF:GPSLongitudeRef")["GPS:GPSLongitudeRef"] == "West"
+
+
+@pytest.mark.parametrize("tag, value", [("EXIF:FNumber", 2.8), ("EXIF:ColorSpace", 1)])
+def test_finals_write_fails_when_a_value_reads_back_wrong(filled, capsys, monkeypatch, tag, value):
+    folder, run = filled
+    read, calls = fs._read_grouped, []
+
+    def altered(paths, numeric):
+        result = read(paths, numeric)
+        calls.append(numeric)
+        if len(calls) == 3:  # the read after the write
+            for tags in result.values():
+                assert tag in tags
+                tags[tag] = value
+        return result
+
+    monkeypatch.setattr(fs, "_read_grouped", altered)
+    assert run("--write") == 1
+    err = capsys.readouterr().err
+    assert "VERIFICATION FAILED" in err and tag in err

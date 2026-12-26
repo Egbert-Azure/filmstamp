@@ -3703,6 +3703,13 @@ _CAMERA_TAGS = (
 _EXIF_GROUPS = {"IFD0", "ExifIFD", "GPS"}
 # Written by ExifTool itself, or a position inside the file: may differ after any write.
 _REWRITTEN_RE = re.compile(r"XMPToolkit|IPTCDigest|Offsets?$|ThumbnailImage|PreviewImage")
+# Mandatory tags ExifTool adds when it creates an EXIF, GPS or IPTC block. Allowed to
+# appear, not to change.
+_CREATED_WITH_BLOCK = {
+    "EXIF:ExifVersion", "EXIF:ComponentsConfiguration", "EXIF:ColorSpace", "EXIF:GPSVersionID",
+    "EXIF:XResolution", "EXIF:YResolution", "EXIF:ResolutionUnit", "EXIF:YCbCrPositioning",
+    "IPTC:ApplicationRecordVersion",
+}
 
 
 def _read_grouped(paths: list[Path], numeric: bool) -> dict[str, dict[str, object]]:
@@ -3848,11 +3855,15 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
     failed = False
     for path, changes in items:
         old, new = before[path.name], after[path.name]
-        problems = [f"{t}: not written" for t, v in changes.items() if t not in new]
+        problems = [
+            f"{t}: wrote {v}, the file has {new.get(t, 'nothing')}"
+            for t, v in changes.items() if not _same_value(t, new.get(t), v)
+        ]
         problems += [
             f"{t}: changed though it should not"
             for t in sorted(set(old) | set(new))
             if t not in changes and old.get(t) != new.get(t) and not _REWRITTEN_RE.search(t)
+            and not (t in _CREATED_WITH_BLOCK and t not in old)
         ]
         if problems:
             failed = True
