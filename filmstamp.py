@@ -3739,8 +3739,9 @@ def fill_files(
 
 # ---------------------------------------------------------------------------
 # Fill, final files only — replaces camera data with the Exif Notes values, adds the film
-# stock and filter keywords, and the artist where the file names none.
-# Titles, captions, labels, ratings and copyright are never written, and no keyword is removed.
+# stock and filter keywords, the artist where the file names none, and a year missing from
+# a copyright that is otherwise the one in the settings.
+# Titles, captions, labels and ratings are never written, and no keyword is removed.
 # A value the log does not have is left as it is in the file, except details of a lens or
 # position that the log replaces: those are removed.
 # ---------------------------------------------------------------------------
@@ -3946,6 +3947,18 @@ def missing_artist(identity: dict, present: dict) -> dict[str, str]:
     return {"EXIF:Artist": artist, "XMP-dc:Creator": artist}
 
 
+def missing_copyright_year(identity: dict, date_time_original: str, present: dict) -> tuple[dict[str, str], str]:
+    """(copyright tags to write, a different notice the file has). The file's copies get the
+    year only when each of them is the setting's text, with or without it; no copy is created."""
+    notice = copyright_notice(identity, date_time_original)
+    copies = {t: str(present[t]).strip() for t in ("EXIF:Copyright", "XMP-dc:Rights", "IPTC:CopyrightNotice")
+              if str(present.get(t, "")).strip()}
+    if not notice:
+        return {}, ""
+    other = next((v for v in copies.values() if v not in (notice, copyright_notice(identity, ""))), "")
+    return {} if other else {t: notice for t, v in copies.items() if v != notice}, other
+
+
 def run_fill_finals(
     records: list[FrameRecord], camera: dict, identity: dict, keywords: list[str],
     all_files: list[Path], write: bool,
@@ -3962,6 +3975,8 @@ def run_fill_finals(
             changes = {t: v for t, v in tags.items() if not _same_value(t, old.get(t), v)}
             changes.update(dict.fromkeys(leftover_tags(tags, old)))
             changes.update(missing_artist(identity, old))
+            dated, other_notice = missing_copyright_year(identity, r.date_time_original, old)
+            changes.update(dated)
             changes.update(keyword_additions(with_frame_filter(r, keywords), old))
             if changes:
                 items.append((path, changes))
@@ -3980,6 +3995,9 @@ def run_fill_finals(
                     if tag not in tags and tag in old and not (label == "lens" and r.unknown_lens)]
             if r.unknown_lens:
                 print(f"       note: WARNING: unknown lens {r.unknown_lens!r}; lens tags not written")
+            if other_notice:
+                print(f"       copyright left as it is: {other_notice!r}; the settings give "
+                      f"{copyright_notice(identity, r.date_time_original)!r}")
             if kept:
                 print(f"       kept as in the file, not in the log: {', '.join(kept)}")
     print(f"\n{len(items)} of {len(all_files)} final file(s) would change.")
@@ -4106,7 +4124,8 @@ def run_fill(argv: list[str]) -> int:
     parser.add_argument("--finals", action="store_true",
                         help="work on the '-final' files only and replace their camera data with the "
                              "Exif Notes values; details of a replaced lens or place are removed; "
-                             "film stock and filter keywords and a missing artist are added; "
+                             "film stock and filter keywords, a missing artist and a year missing "
+                             "from the copyright are added; "
                              "scans are not touched")
     args = parser.parse_args(argv)
     if args.force:

@@ -409,3 +409,27 @@ def test_finals_get_film_stock_filter_and_a_missing_artist(filled, capsys):
     capsys.readouterr()
     assert run() == 0
     assert "0 of 3 final file(s) would change." in capsys.readouterr().out
+
+
+def test_finals_get_only_the_missing_copyright_year(filled, capsys):
+    folder, run = filled
+    profile = folder.parents[2] / "p.toml"
+    profile.write_text(profile.read_text().replace("© 2026 Jane Doe", "© {year} Jane Doe"))
+    copies = ["EXIF:Copyright", "XMP-dc:Rights", "IPTC:CopyrightNotice"]
+    first, second = (folder / n for n in NAMES[2:])
+    third = folder / "Harbor R64 001-positive-final-3.tif"
+    _tif(first, "-IPTC:CodedCharacterSet=UTF8", *[f"-{t}=© Jane Doe" for t in copies])
+    _tif(second, "-EXIF:Copyright=© Jane Doe")
+    _tif(third, "-EXIF:Copyright=© 2024 Jane Doe", "-XMP-dc:Rights=© Jane Doe")  # another year: all stays
+    assert run() == 0
+    out = capsys.readouterr().out
+    assert out.count("Copyright: © Jane Doe → © 2026 Jane Doe") == 2
+    assert out.count("copyright left as it is: '© 2024 Jane Doe'") == 1
+    assert run("--write") == 0, capsys.readouterr().err
+    got = fs._read_grouped([first, second, third], True)
+    assert [got[first.name].get(t) for t in copies] == ["© 2026 Jane Doe"] * 3
+    assert [got[second.name].get(t) for t in copies] == ["© 2026 Jane Doe", None, None]
+    assert [got[third.name].get(t) for t in copies] == ["© 2024 Jane Doe", "© Jane Doe", None]
+    capsys.readouterr()
+    assert run() == 0
+    assert "0 of 4 final file(s) would change." in capsys.readouterr().out

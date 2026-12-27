@@ -103,7 +103,8 @@ Fill with **Final files only, use Exif Notes values** (`fill --finals`) works on
 - It replaces date and time, camera, lens, focal length, aperture, shutter speed, ISO and GPS, including the copies of these values in XMP and IPTC.
 - It adds the film stock and filter keywords, from the same sources and settings as Stamp: the plain name and its path from `[keywords.parents]`. A keyword the file already has under another path gets no second path.
 - It adds your name as artist, but only if the file has no artist, creator or by-line.
-- It never writes titles, captions, labels, ratings or copyright, and never removes a keyword. It adds no place keywords, so those keep the old place.
+- With `{year}` in the copyright setting, it adds the year to a copyright that is otherwise exactly the text in your settings: `© Jane Doe` becomes `© 2025 Jane Doe` in every copy the file has. It creates no copy. If any copy has another year or text, all of them stay and the report says so.
+- It never writes titles, captions, labels or ratings, and never removes a keyword. It adds no place keywords, so those keep the old place.
 - A lens name that is not in your settings is reported, and the lens in the file stays. The report shows the command that adds it.
 - When the log names another lens, details of the old one that the log does not have are removed: lens range, lens ID, maker, serial number, focal length, 35 mm focal length and maximum aperture. When it has another position, the old altitude is removed. The check before writing lists each removal with the old value.
 - Any other value the log does not have, and every frame without a log entry, stays as it is.
