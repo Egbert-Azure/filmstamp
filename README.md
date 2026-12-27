@@ -86,6 +86,7 @@ No log for a roll? Pick camera and film yourself. Date, exposure and place stay 
 - Bulb, or a missing shutter speed or aperture, is asked for in the same way.
 - A shutter speed of `4"` means four seconds.
 - A filter named in a frame's note becomes a keyword for that frame. So does a filter recorded in Exif Notes, if it is in your filter list.
+- `{year}` in the copyright setting, as in `© {year} Jane Doe`, becomes the year each frame was taken. With a fixed year, the check warns when a frame is from another year.
 - If a tab says it cannot read Downloads, allow it under System Settings → Privacy & Security → Files & Folders.
 
 ## Terminal

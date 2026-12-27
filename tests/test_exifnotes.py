@@ -490,3 +490,36 @@ def test_resolve_names_the_export_each_command_uses(tmp_path, capsys):
     assert resolved() == ([None, "R64.afilm.zip", "R64.afilm.zip"], False)
     kept.unlink()
     assert resolved() == ([None, None, None], False)
+
+
+# --- copyright year -------------------------------------------------------------------
+
+def test_copyright_year_comes_from_the_frame_date(tmp_path, capsys):
+    frames = [_frame(1, date="2025-12-31T23:30:00"), _frame(2, date="2026-01-01T10:00:00")]
+    _, scans, path = _setup(tmp_path, _roll(frames))
+    settings = Path(path)
+    assert fs.main(["R64", "--profile", path]) == 0  # the fixed year of the settings is 2026
+    assert re.search(r"copyright setting says 2026, but frame\(s\) 1 are from 2025", capsys.readouterr().out)
+
+    settings.write_text(settings.read_text(encoding="utf-8").replace("© 2026 Jane Doe", "© {year} Jane Doe"), encoding="utf-8")
+    assert fs.main(["R64", "--profile", path, "--write"]) == 0
+    assert "copyright setting" not in capsys.readouterr().out
+    tags = fs.read_tags_for_verification(sorted(scans.glob("*.tif")))
+    for name, year in (("Pentacon Six R64 001.tif", 2025), ("Pentacon Six R64 002.tif", 2026)):
+        assert tags[name]["Copyright"] == tags[name]["Rights"] == f"© {year} Jane Doe"
+    assert fs.main(["audit", "R64", "--profile", path]) == 0
+    assert "2 fully stamped" in capsys.readouterr().out
+
+    for text, undated in (("© {year} Jane Doe", "© Jane Doe"), ("Jane Doe, {year}. All rights reserved", "Jane Doe. All rights reserved"),
+                          ("© Jane Doe ({year})", "© Jane Doe"), ("© 2026 Jane  Doe", "© 2026 Jane  Doe")):
+        assert fs.copyright_notice({"copyright": text}, "") == undated
+
+    profile = fs.load_profile(settings)
+    assert fs.validate_profile(profile) == []
+    profile["identity"]["copyright"] = "© {Year} Jane Doe"
+    assert "{Year}" in " ".join(fs.validate_profile(profile))
+
+    record = fs.manual_records({1: []}, "", {})[0]
+    for copy in ("Copyright", "Rights", "CopyrightNotice"):  # any copy keeps Fill from adding another
+        add, _, _ = fs.fill_plan(record, {"make": "M", "model": "X"}, profile["identity"], [], "~WHERE", {copy: "© Someone"}, [])
+        assert not {"EXIF:Copyright", "XMP-dc:Rights"} & set(add)

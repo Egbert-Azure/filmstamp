@@ -385,7 +385,7 @@ final class SetupModel: ObservableObject {
     @Published var photos = ""
     @Published var downloads = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads").path
     @Published var artist = NSFullUserName()
-    @Published var copyright = "© \(Calendar.current.component(.year, from: Date())) \(NSFullUserName())"
+    @Published var copyright = "© {year} \(NSFullUserName())"
     @Published var problem = ""
 
     func choose(_ path: ReferenceWritableKeyPath<SetupModel, String>) {
@@ -402,6 +402,8 @@ final class SetupModel: ObservableObject {
         return r.status == 0
     }
 }
+
+let copyrightHint = "{year} becomes the year the frame was taken."
 
 struct SetupView: View {
     let done: () -> Void
@@ -426,7 +428,8 @@ struct SetupView: View {
             HStack { Text("Your name").frame(width: 130, alignment: .leading)
                 TextField("", text: $m.artist).textFieldStyle(.roundedBorder).frame(width: 300) }
             HStack { Text("Copyright").frame(width: 130, alignment: .leading)
-                TextField("", text: $m.copyright).textFieldStyle(.roundedBorder).frame(width: 300) }
+                TextField("", text: $m.copyright).textFieldStyle(.roundedBorder).frame(width: 300)
+                Text(copyrightHint).font(.caption).foregroundStyle(.secondary) }
             Button("Create my settings") { Task { if await m.create() { done() } } }
                 .buttonStyle(.borderedProminent)
                 .disabled(m.photos.isEmpty || m.downloads.isEmpty || m.artist.isEmpty)
@@ -1811,7 +1814,10 @@ struct SettingsView: View {
                 }
             }
             ForEach(m.section.fields, id: \.name) { field in
-                row(field.label) { control(field) }
+                row(field.label) {
+                    control(field)
+                    if field.name == "copyright" { Text(copyrightHint).font(.caption).foregroundStyle(.secondary) }
+                }
             }
             HStack {
                 Button("Save") { Task { await m.save() } }.buttonStyle(.borderedProminent)

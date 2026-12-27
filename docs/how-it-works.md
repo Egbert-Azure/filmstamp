@@ -64,6 +64,8 @@ You get a warning if the zone found from GPS differs from the one in your settin
 
 Keywords are the film stock, film format, camera, filter, your extra words and, with a `[where]` table in your settings, the place. Keywords already in a file stay.
 
+`{year}` in the copyright setting becomes the year of the frame's local date, so a December frame scanned in January keeps December's year. A frame without a date gets the notice without a year. A fixed year is written as it is, and Stamp's check warns when a frame is from another year.
+
 The title, `XMP-dc:Title`, is never written.
 
 ## Safety
@@ -87,6 +89,7 @@ The title, `XMP-dc:Title`, is never written.
 **Rolls already in Lightroom**
 
 - Use **Fill**. It adds missing tags and keywords, and never overwrites or clears a value.
+- It adds a copyright only if the file has none, neither in EXIF, XMP nor IPTC.
 - The only thing it removes is a keyword you have listed as retired.
 - It needs a title or Lightroom's metadata in the folder. In Lightroom, run **Save Metadata to Files** first.
 

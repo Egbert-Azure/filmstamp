@@ -17,7 +17,7 @@ burst_threshold_seconds = 15                     # frames closer than this are f
 
 [identity]
 artist    = "Jane Doe"
-copyright = "© 2026 Jane Doe"
+copyright = "© {year} Jane Doe"            # {year} = the year the frame was taken
 
 [cameras."pentacon"]                     # key = camera name in the log, lowercase
 make            = "VEB Pentacon Dresden"

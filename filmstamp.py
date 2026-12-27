@@ -1686,6 +1686,41 @@ def _fmt_gps(x: float) -> str:
     return f"{x:.7f}"
 
 
+YEAR_PLACEHOLDER = "{year}"
+
+
+def copyright_notice(identity: dict, date_time_original: str) -> str:
+    """The copyright setting with {year} replaced by the year of the frame's local date.
+    Without a date the placeholder goes, along with the brackets, commas and spaces around it."""
+    text = str(identity.get("copyright") or "")
+    if YEAR_PLACEHOLDER not in text:
+        return text
+    if date_time_original:
+        return text.replace(YEAR_PLACEHOLDER, date_time_original[:4])
+    text = re.sub(r"[\s,;–—-]*(?:\(\s*\{year\}\s*\)|\{year\})[\s,;–—-]*", " ", text)
+    return re.sub(r"\s+(?=[.,;:)])", "", text).strip()
+
+
+def copyright_year_warnings(records: list[FrameRecord], identity: dict) -> list[str]:
+    """One warning per year in which frames were taken that a fixed year in the copyright
+    setting does not cover. A range such as 2020-2026 covers the years between."""
+    text = str(identity.get("copyright") or "")
+    fixed = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", text)]
+    if not fixed or YEAR_PLACEHOLDER in text:
+        return []
+    frames: dict[int, list[int]] = {}
+    for r in records:
+        year = int(r.date_time_original[:4])
+        if not min(fixed) <= year <= max(fixed):
+            frames.setdefault(year, []).append(r.frame_number)
+    says = "-".join(map(str, dict.fromkeys(fixed)))
+    return [
+        f"The copyright setting says {says}, but frame(s) {', '.join(map(str, numbers))} are from {year}. "
+        f"Write {YEAR_PLACEHOLDER} in the setting to use the year of each frame."
+        for year, numbers in sorted(frames.items())
+    ]
+
+
 def build_frame_tags(
     record: FrameRecord, camera: dict, identity: dict, keywords: list[str],
     where_root: str = "~WHERE",
@@ -1701,6 +1736,7 @@ def build_frame_tags(
 
     focal_length_mm = record.lens.get("focal_length_mm")
     caption = record.caption or ""
+    notice = copyright_notice(identity, record.date_time_original)
 
     return {
         "EXIF:DateTimeOriginal": record.date_time_original,
@@ -1732,10 +1768,10 @@ def build_frame_tags(
         "XMP-lr:WeightedFlatSubject": "",
         "EXIF:Artist": identity.get("artist") or "",
         "XMP-dc:Creator": identity.get("artist") or "",
-        "EXIF:Copyright": identity.get("copyright") or "",
-        "XMP-dc:Rights": identity.get("copyright") or "",
+        "EXIF:Copyright": notice,
+        "XMP-dc:Rights": notice,
         # Lightroom's "Copyright Status"; Marked=True shows as "Copyrighted".
-        "XMP-xmpRights:Marked": "True" if identity.get("copyright") else "",
+        "XMP-xmpRights:Marked": "True" if notice else "",
     }
 
 
@@ -1844,7 +1880,7 @@ _VERIFY_READ_ARGS = [
     "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-GPSLatitudeRef", "-GPSLongitudeRef",
     "-IPTC:Caption-Abstract", "-XMP-dc:Description", "-XMP-dc:Subject",
     "-XMP-lr:HierarchicalSubject",
-    "-Artist", "-XMP-dc:Creator", "-Copyright", "-XMP-dc:Rights",
+    "-Artist", "-XMP-dc:Creator", "-Copyright", "-XMP-dc:Rights", "-IPTC:CopyrightNotice",
     "-XMP-dc:Title",
     "-IPTC:Keywords", "-XMP-xmpRights:Marked", "-XMP-lr:WeightedFlatSubject",
 ]
@@ -1930,9 +1966,10 @@ def verify_frame_tags(
     else:
         check_absent("Artist")
         check_absent("Creator")
-    if identity.get("copyright"):
-        check_str("Copyright", identity["copyright"])
-        check_str("Rights", identity["copyright"])
+    notice = copyright_notice(identity, record.date_time_original)
+    if notice:
+        check_str("Copyright", notice)
+        check_str("Rights", notice)
     else:
         check_absent("Copyright")
         check_absent("Rights")
@@ -1940,7 +1977,7 @@ def verify_frame_tags(
     # Marked: Lightroom's "Copyrighted" status, set exactly when a copyright is configured.
     marked = actual.get("Marked")
     is_marked = str(marked).lower() == "true"
-    if identity.get("copyright"):
+    if notice:
         if not is_marked:
             mismatches.append(f"Marked: expected True, got {marked!r}")
     elif marked not in (None, ""):
@@ -3097,6 +3134,7 @@ def run(args: argparse.Namespace) -> int:
         warnings = mapping_warnings + warnings
 
         warnings.extend(stock_warnings)
+        warnings.extend(copyright_year_warnings(records, profile.get("identity", {})))
         if roll_number is None:
             warnings.append(f"Roll number not found in name {roll_name!r} (expected 'R<digits> ...').")
 
@@ -3327,13 +3365,14 @@ def audit_statuses(
     else:
         have = [k for k in keywords if keyword_leaf(k) in got]
         s["keywords"] = "ok" if len(have) == len(keywords) else ("partial" if have else "absent")
-    if not (identity.get("artist") or identity.get("copyright")):
+    notice = copyright_notice(identity, record.date_time_original)
+    if not (identity.get("artist") or notice):
         s["identity"] = "n/a"
     else:
         s["identity"] = single(
             ("Artist", "Copyright"),
             lambda: (not identity.get("artist") or str(actual.get("Artist")) == identity["artist"])
-            and (not identity.get("copyright") or str(actual.get("Copyright")) == identity["copyright"]),
+            and (not notice or str(actual.get("Copyright")) == notice),
         )
     return s
 
@@ -3517,6 +3556,12 @@ def validate_profile(profile: dict) -> list[str]:
     for key, stock in profile.get("film_stocks", {}).items():
         if not stock.get("name"):
             problems.append(f"[film_stocks.{key!r}] has no name.")
+    notice = str(profile.get("identity", {}).get("copyright") or "")
+    for placeholder in dict.fromkeys(re.findall(r"\{[^{}]*\}", notice)):
+        if placeholder != YEAR_PLACEHOLDER:
+            problems.append(
+                f"[identity] copyright: {placeholder} is not known. {YEAR_PLACEHOLDER} stands for the year of the frame."
+            )
     parents = profile.get("keywords", {}).get("parents", {})
     if not isinstance(parents, dict):
         problems.append("[keywords.parents] must be a table.")
@@ -3561,6 +3606,7 @@ def fill_plan(
         return actual.get(name) not in (None, "", [])
 
     gps_present = has("GPSLatitude") or has("GPSLongitude")
+    copyright_present = has("Copyright") or has("Rights") or has("CopyrightNotice")
     add: dict[str, object] = {}
     notes: list[str] = []
     for tag, value in tags.items():
@@ -3570,6 +3616,9 @@ def fill_plan(
             continue  # the lens is a guess for this frame: never written
         if tag in _FILL_GPS_TAGS:
             if gps_present:
+                continue
+        elif tag in ("EXIF:Copyright", "XMP-dc:Rights"):
+            if copyright_present:
                 continue
         elif has(tag.split(":")[-1]):
             continue
