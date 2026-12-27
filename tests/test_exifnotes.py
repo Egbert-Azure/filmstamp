@@ -536,3 +536,21 @@ def test_fill_adds_no_second_copyright_to_an_iptc_one(tmp_path):
     assert got["EXIF:Model"] == "Pentacon Six TL"  # the fill did write to the file
     assert got["IPTC:CopyrightNotice"] == "Someone"
     assert not {"EXIF:Copyright", "XMP-dc:Rights"} & set(got)
+
+
+def test_fill_adds_no_second_copyright_to_one_in_another_language(tmp_path, capsys):
+    _, scans, path = _setup(tmp_path, _roll([_frame(1)]), frames=1)
+    scan = next(scans.glob("*.tif"))
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-dc:Title=Harbor",
+                    "-XMP-dc:Rights-de=Jemand", str(scan)], check=True)
+    said = "note: copyright left as it is: the file has it in another language (de); the settings give '© 2026 Jane Doe'"
+    assert fs.main(["fill", "R64", "--profile", path]) == 0
+    dry_run = capsys.readouterr().out
+    status = fs.main(["fill", "R64", "--profile", path, "--write"])
+    output = capsys.readouterr()
+    assert status == 0, output.err
+    assert said in dry_run and said in output.out
+    got = fs._read_grouped([scan], True)[scan.name]
+    assert got["EXIF:Model"] == "Pentacon Six TL"  # the fill did write to the file
+    assert got["XMP-dc:Rights-de"] == "Jemand"
+    assert not {"EXIF:Copyright", "XMP-dc:Rights", "IPTC:CopyrightNotice"} & set(got)

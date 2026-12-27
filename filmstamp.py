@@ -1880,7 +1880,7 @@ _VERIFY_READ_ARGS = [
     "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-GPSLatitudeRef", "-GPSLongitudeRef",
     "-IPTC:Caption-Abstract", "-XMP-dc:Description", "-XMP-dc:Subject",
     "-XMP-lr:HierarchicalSubject",
-    "-Artist", "-XMP-dc:Creator", "-Copyright", "-XMP-dc:Rights", "-IPTC:CopyrightNotice",
+    "-Artist", "-XMP-dc:Creator", "-Copyright", "-XMP-dc:Rights", "-XMP-dc:Rights-*", "-IPTC:CopyrightNotice",
     "-XMP-dc:Title",
     "-IPTC:Keywords", "-XMP-xmpRights:Marked", "-XMP-lr:WeightedFlatSubject",
 ]
@@ -3609,6 +3609,12 @@ def fill_plan(
     copyright_present = has("Copyright") or has("Rights") or has("CopyrightNotice")
     add: dict[str, object] = {}
     notes: list[str] = []
+    languages = [name.removeprefix("Rights-") for name in actual if name.startswith("Rights-")]
+    if languages and not copyright_present:
+        copyright_present = True
+        if tags["XMP-dc:Rights"]:
+            notes.append(f"copyright left as it is: the file has it in another language "
+                         f"({', '.join(languages)}); the settings give {tags['XMP-dc:Rights']!r}")
     for tag, value in tags.items():
         if tag in _FILL_LIST_TAGS or value in ("", []) or tag == "XMP-lr:WeightedFlatSubject":
             continue
