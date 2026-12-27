@@ -433,3 +433,20 @@ def test_finals_get_only_the_missing_copyright_year(filled, capsys):
     capsys.readouterr()
     assert run() == 0
     assert "0 of 4 final file(s) would change." in capsys.readouterr().out
+
+
+def test_finals_keep_a_copyright_in_another_language(filled, capsys):
+    """ExifTool drops the other languages when the default text is written."""
+    folder, run = filled
+    profile = folder.parents[2] / "p.toml"
+    profile.write_text(profile.read_text().replace("© 2026 Jane Doe", "© {year} Jane Doe"))
+    path = folder / NAMES[2]
+    _tif(path, "-EXIF:Copyright=© Jane Doe", "-XMP-dc:Rights=© Jane Doe", "-XMP-dc:Rights-de=© Jane Doe",
+         "-XMP-dc:Rights-fr=© Jane Doe, tous droits réservés")
+    copies = ["-EXIF:Copyright", "-XMP-dc:all"]
+    before = {t: v for t, v in _tags(path, *copies).items() if "ight" in t}
+    assert len(before) == 4
+    assert run() == 0
+    assert "copyright left as it is: the file also has it in another language (de, fr)" in capsys.readouterr().out
+    assert run("--write") == 0, capsys.readouterr().err
+    assert {t: v for t, v in _tags(path, *copies).items() if "ight" in t} == before

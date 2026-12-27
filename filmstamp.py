@@ -3948,15 +3948,22 @@ def missing_artist(identity: dict, present: dict) -> dict[str, str]:
 
 
 def missing_copyright_year(identity: dict, date_time_original: str, present: dict) -> tuple[dict[str, str], str]:
-    """(copyright tags to write, a different notice the file has). The file's copies get the
-    year only when each of them is the setting's text, with or without it; no copy is created."""
+    """(copyright tags to write, why the copyright is left as it is). The file's copies get the
+    year only when each of them is the setting's text, with or without it; no copy is created.
+    With the notice in another language nothing is written: ExifTool would remove that entry."""
     notice = copyright_notice(identity, date_time_original)
     copies = {t: str(present[t]).strip() for t in ("EXIF:Copyright", "XMP-dc:Rights", "IPTC:CopyrightNotice")
               if str(present.get(t, "")).strip()}
     if not notice:
         return {}, ""
     other = next((v for v in copies.values() if v not in (notice, copyright_notice(identity, ""))), "")
-    return {} if other else {t: notice for t, v in copies.items() if v != notice}, other
+    if other:
+        return {}, f"{other!r}; the settings give {notice!r}"
+    dated = {t: notice for t, v in copies.items() if v != notice}
+    languages = [t.removeprefix("XMP-dc:Rights-") for t in present if t.startswith("XMP-dc:Rights-")]
+    if dated and languages:
+        return {}, f"the file also has it in another language ({', '.join(languages)}); the settings give {notice!r}"
+    return dated, ""
 
 
 def run_fill_finals(
@@ -3975,7 +3982,7 @@ def run_fill_finals(
             changes = {t: v for t, v in tags.items() if not _same_value(t, old.get(t), v)}
             changes.update(dict.fromkeys(leftover_tags(tags, old)))
             changes.update(missing_artist(identity, old))
-            dated, other_notice = missing_copyright_year(identity, r.date_time_original, old)
+            dated, copyright_kept = missing_copyright_year(identity, r.date_time_original, old)
             changes.update(dated)
             changes.update(keyword_additions(with_frame_filter(r, keywords), old))
             if changes:
@@ -3995,9 +4002,8 @@ def run_fill_finals(
                     if tag not in tags and tag in old and not (label == "lens" and r.unknown_lens)]
             if r.unknown_lens:
                 print(f"       note: WARNING: unknown lens {r.unknown_lens!r}; lens tags not written")
-            if other_notice:
-                print(f"       copyright left as it is: {other_notice!r}; the settings give "
-                      f"{copyright_notice(identity, r.date_time_original)!r}")
+            if copyright_kept:
+                print(f"       copyright left as it is: {copyright_kept}")
             if kept:
                 print(f"       kept as in the file, not in the log: {', '.join(kept)}")
     print(f"\n{len(items)} of {len(all_files)} final file(s) would change.")

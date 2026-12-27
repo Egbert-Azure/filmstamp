@@ -2,6 +2,7 @@
 import base64
 import json
 import re
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -523,3 +524,15 @@ def test_copyright_year_comes_from_the_frame_date(tmp_path, capsys):
     for copy in ("Copyright", "Rights", "CopyrightNotice"):  # any copy keeps Fill from adding another
         add, _, _ = fs.fill_plan(record, {"make": "M", "model": "X"}, profile["identity"], [], "~WHERE", {copy: "© Someone"}, [])
         assert not {"EXIF:Copyright", "XMP-dc:Rights"} & set(add)
+
+
+def test_fill_adds_no_second_copyright_to_an_iptc_one(tmp_path):
+    _, scans, path = _setup(tmp_path, _roll([_frame(1)]), frames=1)
+    scan = next(scans.glob("*.tif"))
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-dc:Title=Harbor",
+                    "-IPTC:CopyrightNotice=Someone", str(scan)], check=True)
+    assert fs.main(["fill", "R64", "--profile", path, "--write"]) == 0
+    got = fs._read_grouped([scan], True)[scan.name]
+    assert got["EXIF:Model"] == "Pentacon Six TL"  # the fill did write to the file
+    assert got["IPTC:CopyrightNotice"] == "Someone"
+    assert not {"EXIF:Copyright", "XMP-dc:Rights"} & set(got)
