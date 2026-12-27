@@ -3689,8 +3689,9 @@ def fill_files(
 
 
 # ---------------------------------------------------------------------------
-# Fill, final files only — replaces camera data with the Exif Notes values.
-# Titles, captions, labels, ratings, keywords, artist and copyright are never written.
+# Fill, final files only — replaces camera data with the Exif Notes values, adds the film
+# stock and filter keywords, and the artist where the file names none.
+# Titles, captions, labels, ratings and copyright are never written, and no keyword is removed.
 # A value the log does not have is left as it is in the file, except details of a lens or
 # position that the log replaces: those are removed.
 # ---------------------------------------------------------------------------
@@ -3852,23 +3853,75 @@ def leftover_tags(tags: dict[str, str], present: dict) -> list[str]:
     return [t for t in details if t in present and t not in tags]
 
 
-def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Path], write: bool) -> int:
-    """Shows old and new values per file; with `write`, replaces them and checks that
-    nothing else in the file changed. A new value of None removes the tag."""
+# Warnings about the log that matter for finished files too.
+_FINALS_WARNINGS_RE = re.compile(
+    r"not in \[filters\]|was on the lens|recorded time zone|in several time zones|timezone derived as"
+)
+
+
+def finals_keywords(profile: dict, camera: dict, stock: dict | None) -> list[str]:
+    """The roll's film stock and default filter, as Stamp writes them; no other keywords."""
+    only = {"emit_film_format": False, "emit_camera": False, "extra": []}
+    filter_name = resolve_filter(profile.get("roll_defaults", {}).get("filter", ""), profile)
+    return build_keywords(
+        {**profile, "keywords": {**profile.get("keywords", {}), **only}}, camera, stock, filter_name
+    )
+
+
+def keyword_additions(keywords: list[str], present: dict) -> dict[str, list[str]]:
+    """{list tag: entries to append} so that the file has every keyword, plain and under its
+    path. A keyword the file has under any path gets no second one. A plain list the file
+    lacks starts with the keywords of the other one: Lightroom reads one of the two."""
+    names = [keyword_leaf(k) for k in keywords]
+    subject, iptc = _as_list(present.get("XMP-dc:Subject")), _as_list(present.get("IPTC:Keywords"))
+    wanted = {"XMP-dc:Subject": (subject, [] if subject else iptc), "IPTC:Keywords": (iptc, [] if iptc else subject)}
+    flat = _as_list(present.get("XMP-lr:WeightedFlatSubject"))
+    if flat:
+        wanted["XMP-lr:WeightedFlatSubject"] = (flat, [])
+    add = {
+        tag: list(dict.fromkeys(other + [n for n in names if n not in have]))
+        for tag, (have, other) in wanted.items() if set(names) - set(have)
+    }
+    placed = {keyword_leaf(h) for h in _as_list(present.get("XMP-lr:HierarchicalSubject"))}
+    paths = [k for k in keyword_paths(keywords) if keyword_leaf(k) not in placed]
+    if paths:
+        add["XMP-lr:HierarchicalSubject"] = paths
+    return add
+
+
+def missing_artist(identity: dict, present: dict) -> dict[str, str]:
+    """The artist tags to write; empty when the file names an artist anywhere."""
+    artist = identity.get("artist")
+    if not artist or any(str(present.get(t, "")).strip() for t in ("EXIF:Artist", "XMP-dc:Creator", "IPTC:By-line")):
+        return {}
+    return {"EXIF:Artist": artist, "XMP-dc:Creator": artist}
+
+
+def run_fill_finals(
+    records: list[FrameRecord], camera: dict, identity: dict, keywords: list[str],
+    all_files: list[Path], write: bool,
+) -> int:
+    """Shows old and new values per file; with `write`, writes them and checks that nothing
+    else in the file changed. A new value of None removes the tag; a list is appended."""
     before = _read_grouped(all_files, numeric=True)
     shown = _read_grouped(all_files, numeric=False)
-    items: list[tuple[Path, dict[str, str | None]]] = []
+    items: list[tuple[Path, dict[str, str | list[str] | None]]] = []
     for r in records:
         for path in sorted(r.scan_paths):
             old = before[path.name]
             tags = replacement_tags(r, camera, old)
             changes = {t: v for t, v in tags.items() if not _same_value(t, old.get(t), v)}
             changes.update(dict.fromkeys(leftover_tags(tags, old)))
+            changes.update(missing_artist(identity, old))
+            changes.update(keyword_additions(with_frame_filter(r, keywords), old))
             if changes:
                 items.append((path, changes))
             state = f"{len(changes)} value(s) would change" if changes else "already matches the log"
             print(f"{r.frame_number:>3}  {path.name}: {state}")
             for tag, value in changes.items():
+                if isinstance(value, list):
+                    print(f"       {tag}: add {', '.join(map(repr, value))}")
+                    continue
                 # GPS positions print in decimal degrees on both sides, so they compare by eye.
                 source = old if tag in ("EXIF:GPSLatitude", "EXIF:GPSLongitude") else shown[path.name]
                 print(f"       {tag}: {source.get(tag, '(none)')} → {'(removed)' if value is None else value}")
@@ -3897,7 +3950,7 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
                           for p, _ in items)
         if credentials:
             print(f"Writing will remove the Content Credentials from {credentials} of them.")
-        print("\nNothing was written. Re-run with --write to replace these values.")
+        print("\nNothing was written. Re-run with --write to write these values.")
         return 0
 
     with tempfile.TemporaryDirectory(prefix="filmstamp-fill-") as tmp:
@@ -3907,9 +3960,10 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
                 if value is None:
                     lines.append(f"-{tag}=")
                     continue
-                value_path = Path(tmp) / f"value-{i}-{j}.txt"
-                value_path.write_text(value, encoding="utf-8")
-                lines.append(f"-{tag}<={value_path}")
+                for k, entry in enumerate(value if isinstance(value, list) else [value]):
+                    value_path = Path(tmp) / f"value-{i}-{j}-{k}.txt"
+                    value_path.write_text(entry, encoding="utf-8")
+                    lines.append(f"-{tag}{'+' if isinstance(value, list) else ''}<={value_path}")
             lines += [str(path), "-execute"]
         argfile = Path(tmp) / "args.txt"
         argfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -3929,8 +3983,13 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
         credentials += bool(dropped)
         problems = [
             f"{t}: wrote {v}, the file has {new.get(t, 'nothing')}"
-            for t, v in changes.items() if v is not None and not _same_value(t, new.get(t), v)
+            for t, v in changes.items() if isinstance(v, str) and not _same_value(t, new.get(t), v)
         ]
+        for t, v in changes.items():
+            if isinstance(v, list):
+                want, got = Counter(_as_list(old.get(t)) + v), Counter(_as_list(new.get(t)))
+                if want != got:
+                    problems.append(f"{t}: missing {sorted(want - got)}, not expected {sorted(got - want)}")
         problems += [f"{t}: not removed" for t, v in changes.items() if v is None and t in new]
         problems += [
             f"{t}: changed though it should not"
@@ -3998,6 +4057,7 @@ def run_fill(argv: list[str]) -> int:
     parser.add_argument("--finals", action="store_true",
                         help="work on the '-final' files only and replace their camera data with the "
                              "Exif Notes values; details of a replaced lens or place are removed; "
+                             "film stock and filter keywords and a missing artist are added; "
                              "scans are not touched")
     args = parser.parse_args(argv)
     if args.force:
@@ -4071,7 +4131,8 @@ def run_fill(argv: list[str]) -> int:
             by_frame, all_files = fill_files(folder, folder_roll, finals_only=True)
             frame_numbers = {int(k) for k in roll.get("frames", {})}
             logged = {n: p for n, p in by_frame.items() if n in frame_numbers}
-            records, _, _ = build_frame_records(roll, profile, camera, logged, None, None, fill=True)
+            records, warnings, _ = build_frame_records(roll, profile, camera, logged, None, None, fill=True)
+            keywords = finals_keywords(profile, camera, stock)
         finally:
             if tmpdir is not None:
                 tmpdir.cleanup()
@@ -4080,7 +4141,9 @@ def run_fill(argv: list[str]) -> int:
         unlogged = sorted(set(by_frame) - frame_numbers)
         if unlogged:
             print(f"NOTE: frame(s) {', '.join(map(str, unlogged))} not in the film log: left as they are.")
-        return run_fill_finals(records, camera, all_files, args.write)
+        for warning in stock_warnings + [w for w in warnings if _FINALS_WARNINGS_RE.search(w)]:
+            print(f"NOTE: {warning}")
+        return run_fill_finals(records, camera, profile.get("identity", {}), keywords, all_files, args.write)
 
     roll_defaults = profile.get("roll_defaults", {})
     filter_name = "" if manual else resolve_filter(roll_defaults.get("filter", ""), profile)

@@ -71,6 +71,11 @@ MINE = ["-XMP-dc:Title", "-XMP-dc:Description", "-XMP-xmp:Label", "-XMP-dc:Subje
         "-XMP-lr:all", "-Artist", "-Copyright"]
 
 
+def _still_there(before, after):
+    """Every value and every list entry of `before` is still in `after`."""
+    return all(set(fs._as_list(v)) <= set(fs._as_list(after.get(t))) for t, v in before.items())
+
+
 @pytest.fixture
 def filled(tmp_path, folder):
     """A folder with old data everywhere, one logged frame, and a run function."""
@@ -110,7 +115,7 @@ def test_finals_write_replaces_camera_data_only(filled, capsys):
     mine = [_tags(p, *MINE) for p in finals]
     assert run("--write") == 0
     for path, kept in zip(finals, mine):
-        assert _tags(path, *MINE) == kept
+        assert _still_there(kept, _tags(path, *MINE))
         got = _tags(path, "-EXIF:DateTimeOriginal", "-EXIF:FNumber", "-EXIF:ISO", "-EXIF:LensModel",
                     "-EXIF:GPSLatitude", "-XMP-photoshop:DateCreated", "-IPTC:DateCreated", "-EXIF:Model")
         assert got["ExifIFD:DateTimeOriginal"] == "2026:03:02 10:01:07"
@@ -241,7 +246,7 @@ def test_finals_leave_no_value_that_contradicts_the_log(filled, capsys):
     assert {str(after[t]) for t in OLD_ISO} == {"200"}
     assert after["XMP-exif:DateTimeDigitized"].startswith("2026:03:02 10:01:07")
     assert after["EXIF:LensModel"] == "MIR 38B 65mm f/3.5"
-    assert _tags(final, *MINE, "-XMP-xmp:Rating") == mine
+    assert _still_there(mine, _tags(final, *MINE, "-XMP-xmp:Rating"))
     capsys.readouterr()
     assert run() == 0
     assert "0 of 3 final file(s) would change." in capsys.readouterr().out
@@ -367,3 +372,40 @@ def test_finals_name_a_lens_that_is_not_in_the_settings(filled, capsys):
     assert out.count('filmstamp add-lens "Flektogon 50mm f/4" --same-as <settings key>') == 1
     assert out.count('filmstamp add-lens "Flektogon 50mm f/4" --model') == 1
     assert "filmstamp lenses" in out
+
+
+def test_finals_get_film_stock_filter_and_a_missing_artist(filled, capsys):
+    folder, run = filled
+    profile = folder.parents[2] / "p.toml"
+    profile.write_text(profile.read_text() + '\n[keywords.parents]\nfilm_stock = "~FILM|~Filmstock"\n'
+                       'filter = "~PHOTOGRAPHY|~Filter"\n')
+    _log(folder, note="yellow filter", timeZoneId="Mars/Base", filters=[{"make": "Hoya", "model": "UV"}])
+    first, second = (folder / n for n in NAMES[2:])
+    flat = ["XMP-dc:Subject", "IPTC:Keywords", "XMP-lr:WeightedFlatSubject"]
+    _tif(first, *OLD, "-XMP-lr:WeightedFlatSubject=Mine", "-XMP-lr:HierarchicalSubject=Film|Kodak Gold 200")
+    _tif(second, "-XMP-dc:Subject=Mine", "-XMP-dc:Subject=Ilford FP4 Plus 125", "-IPTC:By-line=Someone Else")
+    unlogged = (folder / "Harbor R64 002-final.tif").read_bytes()
+    assert run() == 0
+    out = capsys.readouterr().out
+    assert out.count("IPTC:Keywords: add 'Kodak Gold 200', 'yellow filter'") == 1
+    assert "EXIF:Artist: (none) → Jane Doe" in out
+    assert "'Mars/Base' is not known" in out and "'Hoya UV' is not in [filters]" in out
+    assert "expected 13" not in out and "no scan file mapped" not in out
+    assert run("--write") == 0, capsys.readouterr().err
+
+    new = ["Kodak Gold 200", "yellow filter"]
+    got = fs._read_grouped([first, second], True)
+    for tag in flat:
+        assert got[first.name][tag] == ["Mine", *new], tag
+    assert got[first.name]["XMP-lr:HierarchicalSubject"] == ["Film|Kodak Gold 200", "~PHOTOGRAPHY|~Filter|yellow filter"]
+    assert got[first.name]["EXIF:Artist"] == got[first.name]["XMP-dc:Creator"] == "Jane Doe"
+    # a keyword list made from nothing also repeats the keywords the file already has
+    assert got[second.name]["XMP-dc:Subject"] == got[second.name]["IPTC:Keywords"] == ["Mine", "Ilford FP4 Plus 125", *new]
+    assert "XMP-lr:WeightedFlatSubject" not in got[second.name]
+    assert got[second.name]["XMP-lr:HierarchicalSubject"] == [
+        "~FILM|~Filmstock|Kodak Gold 200", "~PHOTOGRAPHY|~Filter|yellow filter"]
+    assert not {"EXIF:Artist", "XMP-dc:Creator"} & set(got[second.name])
+    assert (folder / "Harbor R64 002-final.tif").read_bytes() == unlogged
+    capsys.readouterr()
+    assert run() == 0
+    assert "0 of 3 final file(s) would change." in capsys.readouterr().out
