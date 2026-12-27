@@ -355,3 +355,15 @@ def test_finals_write_accepts_a_new_iptc_envelope_version(filled, capsys):
     assert "IPTC:CodedCharacterSet" in before and "IPTC:EnvelopeRecordVersion" not in before
     assert run("--write") == 0, capsys.readouterr().err
     assert "IPTC:EnvelopeRecordVersion" in fs._read_grouped([final], True)[final.name]
+
+
+def test_finals_name_a_lens_that_is_not_in_the_settings(filled, capsys):
+    folder, run = filled
+    _log(folder, lens={"id": 3, "make": "Zeiss Ikon", "model": "Flektogon 50mm f/4"})
+    assert run() == 0
+    out = capsys.readouterr().out
+    assert out.count("unknown lens 'Flektogon 50mm f/4'; lens tags not written") == 2  # one per final
+    assert not re.search(r"not in the log: .*lens", out)
+    assert out.count('filmstamp add-lens "Flektogon 50mm f/4" --same-as <settings key>') == 1
+    assert out.count('filmstamp add-lens "Flektogon 50mm f/4" --model') == 1
+    assert "filmstamp lenses" in out

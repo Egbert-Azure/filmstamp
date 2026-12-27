@@ -3875,10 +3875,19 @@ def run_fill_finals(records: list[FrameRecord], camera: dict, all_files: list[Pa
             kept = [label for label, tag in
                     (("lens", "EXIF:LensModel"), ("place", "EXIF:GPSLatitude"),
                      ("aperture", "EXIF:FNumber"), ("shutter", "EXIF:ExposureTime"))
-                    if tag not in tags and tag in old]
+                    if tag not in tags and tag in old and not (label == "lens" and r.unknown_lens)]
+            if r.unknown_lens:
+                print(f"       note: WARNING: unknown lens {r.unknown_lens!r}; lens tags not written")
             if kept:
                 print(f"       kept as in the file, not in the log: {', '.join(kept)}")
     print(f"\n{len(items)} of {len(all_files)} final file(s) would change.")
+    unknown_lenses = list(dict.fromkeys(r.unknown_lens for r in records if r.unknown_lens))
+    for name in unknown_lenses:
+        print(f'\nThe lens "{name}" is in the log but not in your settings. Add it with one of these:')
+        print(f'  filmstamp add-lens "{name}" --same-as <settings key>   (another spelling of a lens you have)')
+        print(f'  filmstamp add-lens "{name}" --model "<model>"          (a new lens)')
+    if unknown_lenses:
+        print("filmstamp lenses lists the settings keys.")
     if not items:
         print("\nThere is nothing to write.")
         return 0
